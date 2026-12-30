@@ -1,0 +1,56 @@
+﻿id,question,category,language,expected_answer,actual_answer,expected_parents,retrieved_parents,recall_at_5,precision_at_5,mrr_at_5,keyword_coverage,citation_source_precision,best_score,status,retries,latency,error
+Q001,Why is my LOS indicator blinking red?,technical,English,Check the optical fiber cable connection.,I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.,[1],[1],1.0,0.2,1.0,0.0,0.0,0.9931163191795349,fallback,1,218.342,
+Q002,My internet connection is not working. What should I do?,technical,English,Restart the ONT and check the PON indicator.,I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.,[1],[1],1.0,0.2,1.0,0.0,0.0,0.11685504019260406,fallback,1,14.815,
+Q003,What should I do if the internet issue persists?,technical,English,Contact technical support.,I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.,[1],[1],1.0,0.2,1.0,0.0,0.0,0.5808315277099609,fallback,1,166.763,
+Q004,Red blinking light on my fiber connection,semantic,English,Check the optical fiber connection.,"We are given a user question: ""Red blinking light on my fiber connection""
+ We have a knowledge context with one source [S1] (test.txt) that provides a troubleshooting guide.
+
+ Steps to analyze:
+ 1. The user reports a ""red blinking light"" on their fiber connection.
+ 2. In the provided context [S1], we have:
+      - ""If the LOS indicator is blinking red, verify the optical fiber cable connection.""
+ 3. Note: The user says ""red blinking light"", and the context mentions ""LOS indicator is blinking red"". 
+    We assume that the user's ""red blinking light"" refers to the LOS indicator (as that is the common term in FTTH for the loss of signal indicator).
+
+ 4. The context [S1] says: 
+        ""If the LOS indicator is blinking red, verify the optical fiber cable connection.""
+
+ 5. Therefore, the answer should be: 
+        Verify the optical fiber cable connection.
+
+ 6. We must cite the source: [S1]
+
+ 7. The context does not provide any other information about red blinking lights or other indicators.
+
+ : We are to return a concise, actionable answer.
+
+ 8. The user question is in English, so we respond in English.
+
+ 9. We do not have any other sources. So we only use [S1].
+
+ 10. We do not invent any facts. We are strictly using the provided context.
+
+ 11. The answer should be a numbered step? The rule says: ""Use numbered steps for troubleshooting."" 
+     But note: the context [S1] gives a condition and then a step. We can format the answer as a step.
+
+     However, the rule says: ""Provide concise, actionable answers."" and ""Use numbered steps for troubleshooting.""
+
+     Since the context gives one step for this condition, we can write:
+
+        Step 1: Verify the optical fiber cable connection.
+
+     But note: the context says ""If the LOS indicator is blinking red, verify ..."". So the step is conditional.
+
+     However, the user has reported a red blinking light (which we interpret as LOS indicator blinking red) so we do that step.
+
+ 12. We must not add any extra steps or information.
+
+ 13. The context does not say what to do if the problem persists? But the user question is about the red blinking light, so we focus on the immediate step.
+
+ 14. The rule says: ""If the context does not",[1],[1],1.0,0.2,1.0,1.0,1.0,0.9529943466186523,success,0,76.612,
+Q005,मेरा इंटरनेट काम नहीं कर रहा है। क्या करूँ?,multilingual,Hindi,ONT को रीस्टार्ट करें और PON इंडिकेटर की जांच करें।,I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.,[1],[1],1.0,0.2,1.0,0.0,0.0,0.26481562852859497,fallback,1,15.737,
+Q006,What is the capital of France?,out_of_domain,English,,I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.,[],[1],,,,,,1.6271640561171807e-05,fallback,1,14.264,
+Q007,How to prepare chicken biryani?,out_of_domain,English,,I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.,[],[1],,,,,,1.6636786313029006e-05,fallback,1,14.329,
+Q008,Who won the cricket world cup?,out_of_domain,English,,I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.,[],[1],,,,,,1.802632505132351e-05,fallback,1,14.276,
+Q009,What is my current outstanding broadband bill?,unsupported,English,,I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.,[],[1],,,,,,3.1005874916445464e-05,fallback,1,14.309,
+Q010,Can you change my broadband subscription immediately?,unsupported,English,,I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.,[],[1],,,,,,5.4085769079392776e-05,fallback,1,14.338,

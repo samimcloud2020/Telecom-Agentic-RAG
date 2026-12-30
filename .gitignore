@@ -1,0 +1,21 @@
+# Secrets & local runtime
+.env
+.env.*
+!.env.example
+ingestion.lock
+*.log
+
+# Virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Keys & artifacts
+*.pem
+*.ppk
+*.db
+*.sqlite3

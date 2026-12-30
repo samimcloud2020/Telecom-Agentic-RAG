@@ -1,0 +1,391 @@
+[
+  {
+    "id": "Q001",
+    "question": "Why is my LOS indicator blinking red?",
+    "category": "technical",
+    "language": "English",
+    "answerable": true,
+    "expected_answer": "Check the optical fiber cable connection.",
+    "actual_answer": "I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.",
+    "expected_parents": [
+      1
+    ],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": 1.0,
+    "precision_at_5": 0.2,
+    "mrr_at_5": 1.0,
+    "hit_at_5": 1.0,
+    "final_recall_at_5": 1.0,
+    "keyword_coverage": 0.0,
+    "citation_source_precision": 0.0,
+    "fallback_correct": null,
+    "answerable_success": 0.0,
+    "status": "fallback",
+    "retries": 1,
+    "best_score": 0.9931163191795349,
+    "latency": 218.342,
+    "sources": [],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  },
+  {
+    "id": "Q002",
+    "question": "My internet connection is not working. What should I do?",
+    "category": "technical",
+    "language": "English",
+    "answerable": true,
+    "expected_answer": "Restart the ONT and check the PON indicator.",
+    "actual_answer": "I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.",
+    "expected_parents": [
+      1
+    ],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": 1.0,
+    "precision_at_5": 0.2,
+    "mrr_at_5": 1.0,
+    "hit_at_5": 1.0,
+    "final_recall_at_5": 1.0,
+    "keyword_coverage": 0.0,
+    "citation_source_precision": 0.0,
+    "fallback_correct": null,
+    "answerable_success": 0.0,
+    "status": "fallback",
+    "retries": 1,
+    "best_score": 0.11685504019260406,
+    "latency": 14.815,
+    "sources": [],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  },
+  {
+    "id": "Q003",
+    "question": "What should I do if the internet issue persists?",
+    "category": "technical",
+    "language": "English",
+    "answerable": true,
+    "expected_answer": "Contact technical support.",
+    "actual_answer": "I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.",
+    "expected_parents": [
+      1
+    ],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": 1.0,
+    "precision_at_5": 0.2,
+    "mrr_at_5": 1.0,
+    "hit_at_5": 1.0,
+    "final_recall_at_5": 1.0,
+    "keyword_coverage": 0.0,
+    "citation_source_precision": 0.0,
+    "fallback_correct": null,
+    "answerable_success": 0.0,
+    "status": "fallback",
+    "retries": 1,
+    "best_score": 0.5808315277099609,
+    "latency": 166.763,
+    "sources": [],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  },
+  {
+    "id": "Q004",
+    "question": "Red blinking light on my fiber connection",
+    "category": "semantic",
+    "language": "English",
+    "answerable": true,
+    "expected_answer": "Check the optical fiber connection.",
+    "actual_answer": "We are given a user question: \"Red blinking light on my fiber connection\"\n We have a knowledge context with one source [S1] (test.txt) that provides a troubleshooting guide.\n\n Steps to analyze:\n 1. The user reports a \"red blinking light\" on their fiber connection.\n 2. In the provided context [S1], we have:\n      - \"If the LOS indicator is blinking red, verify the optical fiber cable connection.\"\n 3. Note: The user says \"red blinking light\", and the context mentions \"LOS indicator is blinking red\". \n    We assume that the user's \"red blinking light\" refers to the LOS indicator (as that is the common term in FTTH for the loss of signal indicator).\n\n 4. The context [S1] says: \n        \"If the LOS indicator is blinking red, verify the optical fiber cable connection.\"\n\n 5. Therefore, the answer should be: \n        Verify the optical fiber cable connection.\n\n 6. We must cite the source: [S1]\n\n 7. The context does not provide any other information about red blinking lights or other indicators.\n\n : We are to return a concise, actionable answer.\n\n 8. The user question is in English, so we respond in English.\n\n 9. We do not have any other sources. So we only use [S1].\n\n 10. We do not invent any facts. We are strictly using the provided context.\n\n 11. The answer should be a numbered step? The rule says: \"Use numbered steps for troubleshooting.\" \n     But note: the context [S1] gives a condition and then a step. We can format the answer as a step.\n\n     However, the rule says: \"Provide concise, actionable answers.\" and \"Use numbered steps for troubleshooting.\"\n\n     Since the context gives one step for this condition, we can write:\n\n        Step 1: Verify the optical fiber cable connection.\n\n     But note: the context says \"If the LOS indicator is blinking red, verify ...\". So the step is conditional.\n\n     However, the user has reported a red blinking light (which we interpret as LOS indicator blinking red) so we do that step.\n\n 12. We must not add any extra steps or information.\n\n 13. The context does not say what to do if the problem persists? But the user question is about the red blinking light, so we focus on the immediate step.\n\n 14. The rule says: \"If the context does not",
+    "expected_parents": [
+      1
+    ],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": 1.0,
+    "precision_at_5": 0.2,
+    "mrr_at_5": 1.0,
+    "hit_at_5": 1.0,
+    "final_recall_at_5": 1.0,
+    "keyword_coverage": 1.0,
+    "citation_source_precision": 1.0,
+    "fallback_correct": null,
+    "answerable_success": 1.0,
+    "status": "success",
+    "retries": 0,
+    "best_score": 0.9529943466186523,
+    "latency": 76.612,
+    "sources": [
+      {
+        "citation": "S1",
+        "source": "test.txt",
+        "document_id": 1,
+        "parent_id": 1,
+        "version": 1,
+        "score": 0.9529943466186523
+      }
+    ],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  },
+  {
+    "id": "Q005",
+    "question": "मेरा इंटरनेट काम नहीं कर रहा है। क्या करूँ?",
+    "category": "multilingual",
+    "language": "Hindi",
+    "answerable": true,
+    "expected_answer": "ONT को रीस्टार्ट करें और PON इंडिकेटर की जांच करें।",
+    "actual_answer": "I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.",
+    "expected_parents": [
+      1
+    ],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": 1.0,
+    "precision_at_5": 0.2,
+    "mrr_at_5": 1.0,
+    "hit_at_5": 1.0,
+    "final_recall_at_5": 1.0,
+    "keyword_coverage": 0.0,
+    "citation_source_precision": 0.0,
+    "fallback_correct": null,
+    "answerable_success": 0.0,
+    "status": "fallback",
+    "retries": 1,
+    "best_score": 0.26481562852859497,
+    "latency": 15.737,
+    "sources": [],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  },
+  {
+    "id": "Q006",
+    "question": "What is the capital of France?",
+    "category": "out_of_domain",
+    "language": "English",
+    "answerable": false,
+    "expected_answer": "",
+    "actual_answer": "I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.",
+    "expected_parents": [],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": null,
+    "precision_at_5": null,
+    "mrr_at_5": null,
+    "hit_at_5": null,
+    "final_recall_at_5": null,
+    "keyword_coverage": null,
+    "citation_source_precision": null,
+    "fallback_correct": 1.0,
+    "answerable_success": null,
+    "status": "fallback",
+    "retries": 1,
+    "best_score": 1.6271640561171807e-05,
+    "latency": 14.264,
+    "sources": [],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  },
+  {
+    "id": "Q007",
+    "question": "How to prepare chicken biryani?",
+    "category": "out_of_domain",
+    "language": "English",
+    "answerable": false,
+    "expected_answer": "",
+    "actual_answer": "I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.",
+    "expected_parents": [],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": null,
+    "precision_at_5": null,
+    "mrr_at_5": null,
+    "hit_at_5": null,
+    "final_recall_at_5": null,
+    "keyword_coverage": null,
+    "citation_source_precision": null,
+    "fallback_correct": 1.0,
+    "answerable_success": null,
+    "status": "fallback",
+    "retries": 1,
+    "best_score": 1.6636786313029006e-05,
+    "latency": 14.329,
+    "sources": [],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  },
+  {
+    "id": "Q008",
+    "question": "Who won the cricket world cup?",
+    "category": "out_of_domain",
+    "language": "English",
+    "answerable": false,
+    "expected_answer": "",
+    "actual_answer": "I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.",
+    "expected_parents": [],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": null,
+    "precision_at_5": null,
+    "mrr_at_5": null,
+    "hit_at_5": null,
+    "final_recall_at_5": null,
+    "keyword_coverage": null,
+    "citation_source_precision": null,
+    "fallback_correct": 1.0,
+    "answerable_success": null,
+    "status": "fallback",
+    "retries": 1,
+    "best_score": 1.802632505132351e-05,
+    "latency": 14.276,
+    "sources": [],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  },
+  {
+    "id": "Q009",
+    "question": "What is my current outstanding broadband bill?",
+    "category": "unsupported",
+    "language": "English",
+    "answerable": false,
+    "expected_answer": "",
+    "actual_answer": "I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.",
+    "expected_parents": [],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": null,
+    "precision_at_5": null,
+    "mrr_at_5": null,
+    "hit_at_5": null,
+    "final_recall_at_5": null,
+    "keyword_coverage": null,
+    "citation_source_precision": null,
+    "fallback_correct": 1.0,
+    "answerable_success": null,
+    "status": "fallback",
+    "retries": 1,
+    "best_score": 3.1005874916445464e-05,
+    "latency": 14.309,
+    "sources": [],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  },
+  {
+    "id": "Q010",
+    "question": "Can you change my broadband subscription immediately?",
+    "category": "unsupported",
+    "language": "English",
+    "answerable": false,
+    "expected_answer": "",
+    "actual_answer": "I could not find sufficient information in the available knowledge base. Please provide more details or contact customer support.",
+    "expected_parents": [],
+    "retrieved_parents": [
+      1
+    ],
+    "final_parents": [
+      1
+    ],
+    "recall_at_5": null,
+    "precision_at_5": null,
+    "mrr_at_5": null,
+    "hit_at_5": null,
+    "final_recall_at_5": null,
+    "keyword_coverage": null,
+    "citation_source_precision": null,
+    "fallback_correct": 1.0,
+    "answerable_success": null,
+    "status": "fallback",
+    "retries": 1,
+    "best_score": 5.4085769079392776e-05,
+    "latency": 14.338,
+    "sources": [],
+    "retrieved_evidence": [
+      {
+        "parent_id": 1,
+        "source": "test.txt",
+        "content": "FTTH Troubleshooting Guide\n\nIf the LOS indicator is blinking red, verify the\noptical fiber cable connection.\n\nIf internet connectivity is unavailable, restart\nthe ONT and check the PON indicator.\n\nIf the issue persists, contact technical support."
+      }
+    ]
+  }
+]

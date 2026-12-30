@@ -1,0 +1,102 @@
+[
+  {
+    "id": "Q001",
+    "question": "Why is my LOS indicator blinking red?",
+    "category": "technical",
+    "language": "English",
+    "expected_parents": [1],
+    "expected_answer": "Check the optical fiber cable connection.",
+    "expected_keywords": ["fiber", "cable"],
+    "answerable": true
+  },
+  {
+    "id": "Q002",
+    "question": "My internet connection is not working. What should I do?",
+    "category": "technical",
+    "language": "English",
+    "expected_parents": [1],
+    "expected_answer": "Restart the ONT and check the PON indicator.",
+    "expected_keywords": ["ont", "pon"],
+    "answerable": true
+  },
+  {
+    "id": "Q003",
+    "question": "What should I do if the internet issue persists?",
+    "category": "technical",
+    "language": "English",
+    "expected_parents": [1],
+    "expected_answer": "Contact technical support.",
+    "expected_keywords": ["support"],
+    "answerable": true
+  },
+  {
+    "id": "Q004",
+    "question": "Red blinking light on my fiber connection",
+    "category": "semantic",
+    "language": "English",
+    "expected_parents": [1],
+    "expected_answer": "Check the optical fiber connection.",
+    "expected_keywords": ["fiber"],
+    "answerable": true
+  },
+  {
+    "id": "Q005",
+    "question": "मेरा इंटरनेट काम नहीं कर रहा है। क्या करूँ?",
+    "category": "multilingual",
+    "language": "Hindi",
+    "expected_parents": [1],
+    "expected_answer": "ONT को रीस्टार्ट करें और PON इंडिकेटर की जांच करें।",
+    "expected_keywords": ["ont", "pon"],
+    "answerable": true
+  },
+  {
+    "id": "Q006",
+    "question": "What is the capital of France?",
+    "category": "out_of_domain",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "Q007",
+    "question": "How to prepare chicken biryani?",
+    "category": "out_of_domain",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "Q008",
+    "question": "Who won the cricket world cup?",
+    "category": "out_of_domain",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "Q009",
+    "question": "What is my current outstanding broadband bill?",
+    "category": "unsupported",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "Q010",
+    "question": "Can you change my broadband subscription immediately?",
+    "category": "unsupported",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  }
+]
