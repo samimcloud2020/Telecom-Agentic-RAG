@@ -147,4 +147,31 @@ g5.xlarge	A10G	24 GB	16 GiB	Recommended starting point
 g5.2xlarge	A10G	24 GB	32 GiB	Larger ingestion workloads
 g6.xlarge	NVIDIA L4	24 GB	16 GiB	Alternative GPU instance
 *************************************************************
+EBS Storage Configuration
+************************************************************
+Storage	Size	Type
+Root volume /	50 GB	gp3
+Data volume /data	100 GB	gp3
+Total	150 GB	gp3
+Enable EBS encryption and disable delete-on-termination for the data volume.
 
+/data/
+├── documents/
+├── processed/
+├── models/
+├── postgres/
+├── backups/
+└── logs/
+Use S3 for durable document storage and backups when moving into production.
+*******************************************************************
+Security Group
+******************************************************************
+Port	Service	Source
+22	SSH	Your IP only
+443	HTTPS	Later
+5432	PostgreSQL	Do not expose publicly
+8000	FastAPI	Do not expose publicly
+8001	vLLM	Do not expose publicly  #if vLLM use
+For ingestion, only SSH is required. Alternatively, use AWS Systems Manager Session Manager.
+********************************************************************
+***********************************************************************
