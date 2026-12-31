@@ -35,3 +35,6 @@
 
 # **[Phase-2.4-Short-Term-Memory-Using-Valkey](docs/Phase-2.4-Short-Term-Memory-Using-Valkey)**
 
+# **[Phase-2.5-Long-Term-Memory-Using-PostgreSQL](docs/Phase-2.5-Long-Term-Memory-Using-PostgreSQL)**
+
+
