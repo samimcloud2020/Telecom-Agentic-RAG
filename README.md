@@ -40,3 +40,7 @@
 # **[Phase-2.5-Long-Term-Memory-Using-PostgreSQL](docs/Phase-2.5-Long-Term-Memory-Using-PostgreSQL)**
 
 # **[Phase-2.6-FastAPI-Backend-Integration](docs/Phase-2.6-FastAPI-Backend-Integration)**
+
+# **[Phase-2.7-Multi-User-Authentication-Production-Guardrails](docs/Phase-2.7-Multi-User-Authentication-Production-Guardrails)**
+
+
