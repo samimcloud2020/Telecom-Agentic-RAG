@@ -18,19 +18,11 @@
 
 # **[Aws EC2- Data-Ingestion-Pipeline-Implementation](docs/Phase-1.2-Data-Ingestion-Pipeline-Implementation.txt)**
 
-
 # **[Aws EC2- Hybrid-Retrieval-Vector-FTS-RRF](docs/Phase-1.3-Hybrid-Retrieval-Vector-FTS-RRF)**
-
-Phase-1.5-Context-Relevance-Evaluation
-
-# **[Aws EC2-Context-Relevance-Evaluation](docs/Phase-1.5-Context-Relevance-Evaluation)**
-
-
-
-
 
 # **[Aws EC2-BGE-Reranker-Parent Chunk Retrieval](docs/Phase-1.4-BGE-Reranker-Parent-Chunk-Retrieval.txt)**
 
+# **[Aws EC2-Context-Relevance-Evaluation](docs/Phase-1.5-Context-Relevance-Evaluation)**
 
 
 
