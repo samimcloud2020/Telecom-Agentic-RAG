@@ -31,5 +31,7 @@
 
 # **[Phase-2.3-LangGraph-Agentic-RAG](docs/Phase-2.3-LangGraph-Agentic-RAG)**
 
+![Short-Term-Memory-Valkey](docs/stm.png)
+
 # **[Phase-2.4-Short-Term-Memory-Using-Valkey](docs/Phase-2.4-Short-Term-Memory-Using-Valkey)**
 
