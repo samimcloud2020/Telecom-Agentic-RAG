@@ -4,15 +4,8 @@
 
 ![Telecom Agentic RAG Architecture Main Flow](docs/rag-arch.png)
 
-***********************************************************************************
-
-![Telecom Agentic RAG Architecture](docs/arch.png)
-
-*************************************************************************************
 # **[Phase1-AWS-EC2-Data-Ingestion-Pipeline](docs/Phase1-AWS-EC2-Data-Ingestion-Pipeline.txt)**
 
-
-![Telecom Agentic RAG Architecture](docs/postgressql-pgvector.png)
 
 # **[Phase-1.2-Data-Ingestion-Pipeline-Implementation](docs/Phase-1.2-Data-Ingestion-Pipeline-Implementation.txt)**
 
@@ -24,20 +17,13 @@
 
 # **[vLLM-vs-OLlama](docs/vllm-ollama-comparision)**
 
-![Production-vLLM & Development/Testing Ollama](docs/vllm-ollama.png)
-
 # **[Phase-2.1-Ollama-Qwen3-4B-Quantized-CPU](docs/Phase-2.1-Ollama-Qwen3-4B-Quantized-CPU)**
-
 
 # **[Phase-2.2-Grounded-RAG-Answer-Citations](docs/Phase-2.2-Grounded-RAG-Answer-Citations)**
 
 # **[Phase-2.3-LangGraph-Agentic-RAG](docs/Phase-2.3-LangGraph-Agentic-RAG)**
 
-![Short-Term-Memory-Valkey](docs/stm.png)
-
 # **[Phase-2.4-Short-Term-Memory-Using-Valkey](docs/Phase-2.4-Short-Term-Memory-Using-Valkey)**
-
-![Long-Term-Memory-Valkey](docs/ltm.png)
 
 # **[Phase-2.5-Long-Term-Memory-Using-PostgreSQL](docs/Phase-2.5-Long-Term-Memory-Using-PostgreSQL)**
 
@@ -59,6 +45,12 @@
 # **[Ingestion](docs/Ingestion.txt)**
 # **[Docker-Status](docs/docker.txt)**
 
+
+![Telecom Agentic RAG Architecture](docs/arch.png)
+![Postgres-Pgvector](docs/postgressql-pgvector.png)
+![Production-vLLM & Development/Testing Ollama](docs/vllm-ollama.png)
+![Short-Term-Memory-Valkey](docs/stm.png)
+![Long-Term-Memory-Valkey](docs/ltm.png)
 ![EC2-CPU-RAM-METRICS](docs/EC2-CPU-RAM.png)
 ![Grafana-RAG-Custom-Metrics](docs/Rag-metrics-grafana.png)
 ![EC2-All-Metrics](docs/ec2-all-metrics.png)
