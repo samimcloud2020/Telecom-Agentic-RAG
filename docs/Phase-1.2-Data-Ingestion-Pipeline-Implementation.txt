@@ -470,9 +470,9 @@ def save_children(conn, parent_id, children,
             """,
             rows
         )
-
+******************************************************************
 Step 10: Main Ingestion Pipeline
-
+******************************************************************
 nano ingestion/pipeline.py
 
 import logging
@@ -722,7 +722,9 @@ HF_HOME=/data/models
 #Monitor logs:
 
 tail -f /data/logs/ingestion.log
+*************************************************************
 Final Ingestion Architecture
+*************************************************************
 EC2 — Ubuntu — g5.xlarge/m6i.xlarge
 │
 ├── /data/documents/
