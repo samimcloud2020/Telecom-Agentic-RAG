@@ -1,5 +1,7 @@
 # Telecom-Agentic-RAG-ChatBot(Open Source Model & Open Source Embedding)
 
+![Telecom-FTTH-ChatBot](docs/Telecom-FTTH-ChatBot.png)
+
 ![Telecom Agentic RAG Architecture Main Flow](docs/rag-arch.png)
 
 ***********************************************************************************
@@ -54,7 +56,13 @@
 # **[Phase-3.3-RAG-Accuracy-Evaluation](docs/Phase-3.3-RAG-Accuracy-Evaluation)**
 
 # **[Phase-3.3.1-RAGAS-Evaluation-Using-Ollama](docs/Phase-3.3.1-RAGAS-Evaluation-Using-Ollama)**
+# **[Ingestion](docs/Ingestion.txt)**
+# **[Docker-Status](docs/docker.txt)**
 
-![EC2-CPU-RAM-METRICS](docs/Screenshot (189).png)
+![EC2-CPU-RAM-METRICS](docs/EC2-CPU-RAM.png)
+![Grafana-RAG-Custom-Metrics](docs/Rag-metrics-in grafana.png)
+
+
+
 
 
