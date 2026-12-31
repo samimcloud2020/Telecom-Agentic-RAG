@@ -24,5 +24,5 @@
 
 # **[Aws EC2-Context-Relevance-Evaluation](docs/Phase-1.5-Context-Relevance-Evaluation)**
 
-
+![Production-vLLM & Development/Testing Ollama](docs/vllm-ollama.png)
 
