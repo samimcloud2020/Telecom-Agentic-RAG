@@ -7,7 +7,7 @@
 ![Telecom Agentic RAG Architecture](docs/arch.png)
 
 *************************************************************************************
-[Aws EC2- Data Ingestion Pipeline](docs/Phase1-AWS-EC2-Data-Ingestion-Pipeline.txt)
+# **[Aws EC2- Data Ingestion Pipeline](docs/Phase1-AWS-EC2-Data-Ingestion-Pipeline.txt)**
 
 
 ![Telecom Agentic RAG Architecture](docs/postgressql-pgvector.png)
