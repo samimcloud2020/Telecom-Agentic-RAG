@@ -1,0 +1,9 @@
+(.venv) ubuntu@ip-172-31-39-14:~/agentic-rag$ docker ps
+CONTAINER ID   IMAGE                       COMMAND                  CREATED      STATUS          PORTS                        NAMES
+c1f34982af0b   grafana/grafana:12.1.0      "/run.sh"                2 days ago   Up 18 minutes                                rag-grafana
+8c299695b279   prom/prometheus:v3.5.0      "/bin/prometheus --c…"   2 days ago   Up 18 minutes                                rag-prometheus
+bbfa43189b2f   prom/node-exporter:v1.9.1   "/bin/node_exporter …"   2 days ago   Up 18 minutes                                rag-node-exporter
+4013035cd4e3   valkey/valkey:8-alpine      "tini -- docker-entr…"   3 days ago   Up 18 minutes   127.0.0.1:6379->6379/tcp     rag-valkey
+6e8c1dabd670   ollama/ollama               "/bin/ollama serve"      3 days ago   Up 18 minutes   127.0.0.1:11434->11434/tcp   rag-ollama
+8a8d4fc32f50   pgvector/pgvector:pg16      "docker-entrypoint.s…"   3 days ago   Up 18 minutes   127.0.0.1:5432->5432/tcp     rag-postgres
+(.venv) ubuntu@ip-172-31-39-14:~/agentic-rag$ 
