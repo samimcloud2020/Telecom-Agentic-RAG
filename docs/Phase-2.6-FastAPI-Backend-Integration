@@ -1,0 +1,852 @@
+********************************************
+Phase-2.6-FastAPI-Backend-Integration
+Now we expose your complete Agentic RAG + Dual Memory application through REST APIs.
+********************************************
+1. Architecture
+*********************************************
+             Web / Mobile / Chat UI
+                       │
+                       ▼
+              FastAPI :8000
+                       │
+             API Key Authentication
+                       │
+          ┌────────────┼────────────┐
+          ▼            ▼            ▼
+       Chat API    Session API   Memory API
+          │            │            │
+          ▼            ▼            ▼
+     LangGraph       Valkey      PostgreSQL
+       Agent
+          │
+          ▼
+    Hybrid Retrieval
+          │
+          ▼
+     BGE Reranker
+          │
+          ▼
+    Ollama Qwen3-4B
+          │
+          ▼
+    JSON + Citations
+------------------    
+2. API Endpoints
+------------------
+Method	Endpoint	Purpose
+GET	/health	Application health
+POST	/api/v1/session	Create session
+POST	/api/v1/chat	Ask questions
+GET	/api/v1/history/{session_id}	Short-term memory
+DELETE	/api/v1/history/{session_id}	Clear session
+GET	/api/v1/memory	Long-term memory
+POST	/api/v1/memory/preview	Generate memory summary
+POST	/api/v1/memory/save	Save approved summary
+DELETE	/api/v1/memory	Delete long-term memory
+GET	/docs	Swagger UI
+***************************************
+Step 1: Install Dependencies
+**************************************
+cd ~/agentic-rag
+
+source .venv/bin/activate
+
+pip install fastapi uvicorn
+pip check
+***************************************
+Step 2: Create API Module
+***************************************
+mkdir -p api
+
+touch api/__init__.py
+**************************************
+Step 3: Configure API Authentication
+*************************************
+#Generate an API key for local testing.
+
+echo "API_KEY=$(openssl rand -hex 32)" >> .env
+
+chmod 600 .env
+cat >> .env <<'EOF'
+
+API_HOST=127.0.0.1
+API_PORT=8000
+API_USER_ID=test_user_001
+API_ACCESS_GROUP=internal
+EOF
+
+
+cat >> config/settings.py <<'EOF'
+
+API_KEY = os.environ["API_KEY"]
+API_HOST = os.environ["API_HOST"]
+API_PORT = int(os.environ["API_PORT"])
+API_USER_ID = os.environ["API_USER_ID"]
+API_ACCESS_GROUP = os.environ["API_ACCESS_GROUP"]
+EOF
+
+#For now, the API key represents one test user. 
+#We will implement multi-user authentication in Phase 2.7.
+*****************************************************
+Step 4: Create Request and Response Schemas
+****************************************************
+cat > api/schemas.py <<'EOF'
+from uuid import UUID
+
+from pydantic import BaseModel, Field, ConfigDict
+
+
+class ChatRequest(BaseModel):
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True
+    )
+
+    session_id: UUID
+
+    query: str = Field(
+        min_length=1,
+        max_length=2000
+    )
+
+    resume: bool = False
+
+
+class Source(BaseModel):
+
+    citation: str
+    source: str
+
+
+class ChatResponse(BaseModel):
+
+    session_id: UUID
+    answer: str
+    status: str
+    sources: list[Source]
+    memory_used: bool
+    retry_count: int
+    latency: float
+
+
+class MemoryRequest(BaseModel):
+
+    session_id: UUID
+
+
+class SaveMemoryRequest(BaseModel):
+
+    session_id: UUID
+    preview_id: UUID
+EOF
+**********************************************
+Step 5: Create Authentication Module
+************************************************
+cat > api/auth.py <<'EOF'
+import secrets
+
+from fastapi import Depends, HTTPException
+from fastapi.security import APIKeyHeader
+
+from config.settings import (
+    API_KEY,
+    API_USER_ID,
+    API_ACCESS_GROUP
+)
+
+
+api_key_header = APIKeyHeader(
+    name="X-API-Key",
+    auto_error=False
+)
+
+
+def get_current_user(
+    api_key: str | None = Depends(api_key_header)
+):
+
+    if not api_key or not secrets.compare_digest(
+        api_key.encode(),
+        API_KEY.encode()
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid API key"
+        )
+
+    return {
+        "user_id": API_USER_ID,
+        "access_group": API_ACCESS_GROUP
+    }
+EOF
+
+#The client cannot supply its own user_id or access_group. 
+#Both are determined on the server.
+**********************************************
+Step 6: Create API Routes
+*********************************************
+cat > api/routes.py <<'EOF'
+import time
+import uuid
+import threading
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from api.auth import get_current_user
+
+from api.schemas import (
+    ChatRequest,
+    ChatResponse,
+    MemoryRequest,
+    SaveMemoryRequest
+)
+
+from agent.dual_memory import run_dual_memory_agent
+
+from memory.short_term import (
+    client,
+    session_key,
+    get_history,
+    clear_history,
+    get_session_ttl
+)
+
+from memory.long_term import (
+    get_memories,
+    delete_memories
+)
+
+from memory.manager import (
+    prepare_summary,
+    remember_summary
+)
+
+
+router = APIRouter(prefix="/api/v1")
+
+# Limit simultaneous model execution on m6i.xlarge
+inference_lock = threading.Lock()
+
+
+@router.post("/session")
+def create_session(
+    user=Depends(get_current_user)
+):
+
+    return {
+        "session_id": str(uuid.uuid4()),
+        "message": "Session created"
+    }
+
+
+@router.post("/chat", response_model=ChatResponse)
+def chat(
+    request: ChatRequest,
+    user=Depends(get_current_user)
+):
+
+    if not inference_lock.acquire(blocking=False):
+
+        raise HTTPException(
+            status_code=503,
+            detail="Model busy. Please retry.",
+            headers={"Retry-After": "5"}
+        )
+
+    try:
+
+        start = time.perf_counter()
+
+        result = run_dual_memory_agent(
+            query=request.query,
+            user_id=user["user_id"],
+            session_id=str(request.session_id),
+            access_group=user["access_group"],
+            resume=request.resume
+        )
+
+        return {
+            "session_id": request.session_id,
+            "answer": result["answer"],
+            "status": result["status"],
+            "sources": result.get("sources", []),
+            "memory_used": result.get(
+                "long_term_memory_used", False
+            ),
+            "retry_count": result.get("retry_count", 0),
+            "latency": round(
+                time.perf_counter() - start, 3
+            )
+        }
+
+    finally:
+        inference_lock.release()
+
+
+@router.get("/history/{session_id}")
+def read_history(
+    session_id: UUID,
+    user=Depends(get_current_user)
+):
+
+    args = (
+        user["user_id"],
+        str(session_id),
+        user["access_group"]
+    )
+
+    return {
+        "session_id": session_id,
+        "history": get_history(*args),
+        "ttl": get_session_ttl(*args)
+    }
+
+
+@router.delete("/history/{session_id}")
+def remove_history(
+    session_id: UUID,
+    user=Depends(get_current_user)
+):
+
+    deleted = clear_history(
+        user["user_id"],
+        str(session_id),
+        user["access_group"]
+    )
+
+    return {
+        "deleted": bool(deleted)
+    }
+
+
+@router.get("/memory")
+def read_memory(
+    user=Depends(get_current_user)
+):
+
+    memories = get_memories(
+        user["user_id"],
+        user["access_group"]
+    )
+
+    return {
+        "memories": memories
+    }
+
+
+@router.post("/memory/preview")
+def preview_memory(
+    request: MemoryRequest,
+    user=Depends(get_current_user)
+):
+
+    if not inference_lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503,
+            detail="Model busy. Please retry."
+        )
+
+    try:
+
+        args = (
+            user["user_id"],
+            str(request.session_id),
+            user["access_group"]
+        )
+
+        summary = prepare_summary(*args)
+
+        if not summary:
+            raise HTTPException(
+                status_code=400,
+                detail="No useful issue to remember"
+            )
+
+        preview_id = str(uuid.uuid4())
+
+        key = f"{session_key(*args)}:preview:{preview_id}"
+
+        client.setex(key, 300, summary)
+
+        return {
+            "preview_id": preview_id,
+            "summary": summary,
+            "expires_in": 300
+        }
+
+    finally:
+        inference_lock.release()
+
+
+@router.post("/memory/save")
+def save_approved_memory(
+    request: SaveMemoryRequest,
+    user=Depends(get_current_user)
+):
+
+    args = (
+        user["user_id"],
+        str(request.session_id),
+        user["access_group"]
+    )
+
+    key = (
+        f"{session_key(*args)}:"
+        f"preview:{request.preview_id}"
+    )
+
+    summary = client.getdel(key)
+
+    if not summary:
+        raise HTTPException(
+            status_code=404,
+            detail="Preview expired or already used"
+        )
+
+    memory_id = remember_summary(
+        *args,
+        summary
+    )
+
+    return {
+        "memory_id": memory_id,
+        "message": "Memory saved"
+    }
+
+
+@router.delete("/memory")
+def remove_memories(
+    user=Depends(get_current_user)
+):
+
+    count = delete_memories(
+        user["user_id"],
+        user["access_group"]
+    )
+
+    return {
+        "deleted_memories": count
+    }
+EOF
+*********************************************
+Step 7: Create FastAPI Application
+************************************************
+cat > api/main.py <<'EOF'
+import logging
+
+import requests
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from api.routes import router
+
+from ingestion.database import get_connection
+
+from memory.short_term import client
+
+from config.settings import (
+    OLLAMA_BASE_URL,
+    OLLAMA_MODEL
+)
+
+
+app = FastAPI(
+    title="BSNL FTTH Agentic RAG API",
+    description="LangGraph + Ollama + PostgreSQL + Valkey",
+    version="1.0.0"
+)
+
+app.include_router(router)
+
+
+@app.get("/")
+def root():
+
+    return {
+        "application": "BSNL FTTH Agentic RAG",
+        "version": "1.0.0",
+        "docs": "/docs"
+    }
+
+
+@app.get("/health")
+def health():
+
+    services = {}
+
+    try:
+
+        with get_connection() as conn:
+            conn.execute("SELECT 1")
+
+        services["postgresql"] = "healthy"
+
+    except Exception:
+        services["postgresql"] = "unhealthy"
+
+    try:
+
+        client.ping()
+
+        services["valkey"] = "healthy"
+
+    except Exception:
+        services["valkey"] = "unhealthy"
+
+    try:
+
+        response = requests.get(
+            f"{OLLAMA_BASE_URL}/api/tags",
+            timeout=5
+        )
+
+        response.raise_for_status()
+
+        models = response.json().get("models", [])
+
+        available = any(
+            model.get("name") == OLLAMA_MODEL
+            for model in models
+        )
+
+        services["ollama"] = (
+            "healthy" if available else "model_missing"
+        )
+
+    except Exception:
+        services["ollama"] = "unhealthy"
+
+    healthy = all(
+        status == "healthy"
+        for status in services.values()
+    )
+
+    return JSONResponse(
+        status_code=200 if healthy else 503,
+        content={
+            "status": "healthy" if healthy else "degraded",
+            "services": services
+        }
+    )
+
+
+@app.exception_handler(Exception)
+async def handle_exception(
+    request: Request,
+    exc: Exception
+):
+
+    logging.error(
+        "Request failed: %s",
+        type(exc).__name__
+    )
+
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "Internal service error"
+        }
+    )
+EOF
+**********************************************
+Step 8: Start FastAPI
+*************************************************
+Verify:
+
+python -m compileall -q api
+Start server:
+
+python -m uvicorn api.main:app \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --workers 1
+
+Expected:
+
+INFO: Started server process
+INFO: Waiting for application startup.
+INFO: Application startup complete.
+INFO: Uvicorn running on http://127.0.0.1:8000
+
+#Important: Use only one worker on your m6i.xlarge. 
+#Multiple workers will load separate embedding and reranker models into RAM.
+***********************************************
+Step 9: Test Health API
+Open another SSH terminal.
+**********************************************
+
+cd ~/agentic-rag
+
+source .venv/bin/activate
+curl -s http://localhost:8000/health \
+| python -m json.tool
+
+
+{
+    "status": "healthy",
+    "services": {
+        "postgresql": "healthy",
+        "valkey": "healthy",
+        "ollama": "healthy"
+    }
+}
+************************************************
+Step 10: Test Session API
+***********************************************
+#Load API key:
+
+export API_KEY=$(grep '^API_KEY=' .env | tail -1 | cut -d= -f2-)
+
+#Create session:
+
+export SESSION_ID=$(curl -s \
+-X POST http://localhost:8000/api/v1/session \
+-H "X-API-Key: $API_KEY" \
+| python -c "import sys,json; print(json.load(sys.stdin)['session_id'])")
+
+
+echo $SESSION_ID
+
+Expected:
+
+550e8400-e29b-41d4-a716-446655440000
+#Your actual UUID will differ.
+********************************************
+Step 11: Test Chat API
+*********************************************
+#First Question
+
+curl -s -X POST \
+http://localhost:8000/api/v1/chat \
+-H "Content-Type: application/json" \
+-H "X-API-Key: $API_KEY" \
+-d "{
+  \"session_id\": \"$SESSION_ID\",
+  \"query\": \"Why is my LOS indicator blinking red?\"
+}" | python -m json.tool
+
+#Example response:
+
+{
+    "session_id": "550e8400-e29b-41d4-a716-446655440000",
+    "answer": "Please check your optical fiber cable connection. [S1]",
+    "status": "success",
+    "sources": [
+        {
+            "citation": "S1",
+            "source": "test.txt"
+        }
+    ],
+    "memory_used": false,
+    "retry_count": 0,
+    "latency": 14.52
+}
+
+#Follow-Up Question
+#Use the same session ID.
+
+curl -s -X POST \
+http://localhost:8000/api/v1/chat \
+-H "Content-Type: application/json" \
+-H "X-API-Key: $API_KEY" \
+-d "{
+  \"session_id\": \"$SESSION_ID\",
+  \"query\": \"I already checked it. What next?\"
+}" | python -m json.tool
+
+#The existing Valkey memory will provide conversation continuity.
+**************************************************
+Step 12: Test Short-Term Memory API
+****************************************************
+curl -s \
+"http://localhost:8000/api/v1/history/$SESSION_ID" \
+-H "X-API-Key: $API_KEY" \
+| python -m json.tool
+*************************************************
+Step 13: Test Long-Term Memory API
+Generate Summary Preview
+************************************************
+curl -s -X POST \
+http://localhost:8000/api/v1/memory/preview \
+-H "Content-Type: application/json" \
+-H "X-API-Key: $API_KEY" \
+-d "{
+  \"session_id\": \"$SESSION_ID\"
+}" | python -m json.tool
+
+Example:
+
+{
+    "preview_id": "3a5a53f4-2421-46cb-9261-d511deb04a28",
+    "summary": "Customer reported a blinking red LOS indicator. Optical fiber cable checked but issue persists.",
+    "expires_in": 300
+}
+#Save Approved Summary
+#After reviewing the summary, use the actual returned preview ID.
+
+export PREVIEW_ID="PASTE_RETURNED_PREVIEW_ID"
+
+curl -s -X POST \
+http://localhost:8000/api/v1/memory/save \
+-H "Content-Type: application/json" \
+-H "X-API-Key: $API_KEY" \
+-d "{
+  \"session_id\": \"$SESSION_ID\",
+  \"preview_id\": \"$PREVIEW_ID\"
+}" | python -m json.tool
+
+Retrieve Long-Term Memory
+
+curl -s \
+http://localhost:8000/api/v1/memory \
+-H "X-API-Key: $API_KEY" \
+| python -m json.tool
+***************************************************************
+Step 14: Access Swagger UI From Your Laptop
+Since FastAPI is listening on localhost, use SSH port forwarding.
+*************************************************************
+#Run on your local laptop, not EC2:
+
+ssh -i rag-key.pem \
+-L 8000:127.0.0.1:8000 \
+ubuntu@EC2_PUBLIC_IP
+
+#Open your browser:
+
+http://localhost:8000/docs
+
+#Swagger UI will display:
+
+BSNL FTTH Agentic RAG API
+─────────────────────────────────────
+
+GET      /health
+
+POST     /api/v1/session
+
+POST     /api/v1/chat
+
+GET      /api/v1/history/{session_id}
+
+DELETE   /api/v1/history/{session_id}
+
+GET      /api/v1/memory
+
+POST     /api/v1/memory/preview
+
+POST     /api/v1/memory/save
+
+DELETE   /api/v1/memory
+
+─────────────────────────────────────
+#Click Authorize and enter your API key.
+
+Retrieve it privately on EC2:
+
+grep '^API_KEY=' .env
+Do not share the API key publicly.
+
+No need to open port 8000 in the AWS security group.
+*********************************************************
+Step 15: Run FastAPI as a Background Service
+After successfully testing, stop the foreground server using Ctrl+C.
+********************************************************
+#Create a systemd service:
+
+sudo nano /etc/systemd/system/rag-api.service
+[Unit]
+Description=Agentic RAG FastAPI Service
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/agentic-rag
+
+Environment=HF_HOME=/data/models
+Environment=OMP_NUM_THREADS=3
+Environment=MKL_NUM_THREADS=3
+Environment=TOKENIZERS_PARALLELISM=false
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/home/ubuntu/agentic-rag/.venv/bin/python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --workers 1
+
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+
+
+
+
+#Enable service:
+
+sudo systemctl daemon-reload
+
+sudo systemctl enable --now rag-api
+#Check status:
+
+sudo systemctl status rag-api
+#View logs:
+
+sudo journalctl -u rag-api -f
+#Restart after code changes:
+
+sudo systemctl restart rag-api
+Update dependencies:
+
+pip freeze > requirements.txt
+*************************************************
+#Current Deployment Architecture
+*************************************************
+AWS EC2 — m6i.xlarge
+│
+├── Ubuntu + Python Virtual Environment
+│   │
+│   ├── FastAPI :8000 (systemd)
+│   ├── LangGraph Agent
+│   ├── BGE-M3
+│   ├── BGE Reranker
+│   ├── Hybrid Retrieval
+│   ├── Memory Manager
+│   └── Scheduled Ingestion
+│
+├── Docker
+│   ├── PostgreSQL + pgvector :5432
+│   ├── Ollama Qwen3-4B       :11434
+│   └── Valkey                :6379
+│
+└── EBS Storage
+    ├── Documents
+    ├── Models
+    ├── PostgreSQL Data
+    └── Logs
+Updated Project Structure
+agentic-rag/
+│
+├── config/
+├── database/
+├── ingestion/
+├── retrieval/
+├── llm/
+├── rag/
+├── agent/
+├── memory/
+│
+├── api/                     ← NEW
+│   ├── __init__.py
+│   ├── schemas.py
+│   ├── auth.py
+│   ├── routes.py
+│   └── main.py
+│
+├── .env
+└── requirements.txt
+***************************************************************
