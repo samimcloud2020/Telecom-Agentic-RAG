@@ -60,7 +60,10 @@
 # **[Docker-Status](docs/docker.txt)**
 
 ![EC2-CPU-RAM-METRICS](docs/EC2-CPU-RAM.png)
-![Grafana-RAG-Custom-Metrics](docs/Rag-metrics-in grafana.png)
+![Grafana-RAG-Custom-Metrics](docs/Rag-metrics-grafana.png)
+![EC2-All-Metrics](docs/ec2-all-metrics.png)
+
+
 
 
 
