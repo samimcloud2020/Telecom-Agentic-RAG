@@ -1,0 +1,172 @@
+(.venv) ubuntu@ip-172-31-39-14:~/agentic-rag$ cat > /data/documents/ftth.txt <<'EOF'
+# BSNL Bharat Fiber (FTTH) Knowledge Base & Operations Guide
+
+## 1. Service Overview & Architecture
+BSNL Bharat Fiber is a Fiber-to-the-Home (FTTH) broadband service delivering high-speed internet and VoIP voice connectivity.
+The network uses Gigabit Passive Optical Network (GPON) technology to connect Optical Line Terminals (OLT) at exchanges to Optical Network Terminals (ONT) at customer premises.
+Optical fiber cables carry data using light pulses, providing higher bandwidth and lower signal attenuation than legacy copper ADSL lines.
+Passive optical splitters divide a single feeder fiber from the OLT to serve multiple subscriber premises without requiring field electricity.
+Standard split ratios in BSNL FTTH deployments are typically 1:32 or 1:64 depending on area density and optical power budget.
+The recommended optical receive power at the subscriber ONT ranges between -8 dBm and -25 dBm for stable GPON registration.
+If optical receive power drops below -27 dBm, the connection may experience packet loss, frequent drops, or LOS alarms.
+FTTH connections are provisioned through authorized telecom infrastructure partners (TIPs) and local franchisee/LCO partners.
+
+## 2. Tariff Plans & Speed Tiers
+BSNL offers residential and commercial Bharat Fiber plans ranging from entry-level 30 Mbps plans to high-speed 300 Mbps and 1 Gbps plans.
+The Fiber Basic 100 Mbps residential plan provides high-speed data up to a monthly FUP limit, after which speed reduces to 4 Mbps.
+All residential Bharat Fiber plans include unlimited local and STD voice calls via the integrated VoIP/FXS port on the ONT.
+Annual and biennial upfront payment options are available on select plans, offering free additional months of service or discounts.
+GST at 18% is applicable on all monthly rental charges, installation fees, shifting charges, and add-on packs.
+Commercial and enterprise FTTH plans provide higher FUP limits, priority fault restoration, and optional static IPv4 addresses.
+Static IP addresses are billed separately on an annual or monthly basis and require written approval from the local Business Area (BA).
+Plan upgrades can be requested online through the BSNL Selfcare portal or at the nearest Customer Service Center (CSC).
+Downgrading a plan is generally permitted only after completing the current billing cycle or any promotional lock-in period.
+
+## 3. Lock-In Period, Installation & Shifting Policy
+Standard residential 100 Mbps Bharat Fiber plans have zero lock-in period unless bundled with a special promotional discount or free ONT scheme.
+Commercial FTTH plans and bundled enterprise contracts typically carry a minimum lock-in period of 3 months.
+One-time installation charges may be waived during promotional campaigns or on annual upfront billing commitments.
+Shifting (relocation) of an active Bharat Fiber connection within the same Secondary Switching Area (SSA) attracts a standard shifting fee of ₹500 plus GST.
+Relocation requests within the same SSA are processed within 48 to 72 working hours subject to fiber feasibility at the new address.
+Shifting is permitted only for active connections with zero pending dues and valid KYC verification at the new location. 
+Shifting charges may be waived if the relocation is necessitated by a BSNL exchange closure or network migration.
+Inter-circle shifting requires surrendering the existing connection and applying for a new FTTH installation in the destination circle.
+
+## 4. Hardware, ONT & Security Deposits
+Subscribers may either purchase a BSNL-approved GPON ONT outright or obtain one on a refundable security deposit/rental basis.
+Security deposits paid for BSNL-supplied ONT devices are refundable upon surrender of the device in working condition after 30 days.
+A standard single-band ONT supports 2.4 GHz Wi-Fi, while a dual-band ONT supports both 2.4 GHz and 5 GHz Wi-Fi bands for higher throughput.
+For plans of 100 Mbps and above, a dual-band Wi-Fi router/ONT with Gigabit Ethernet (GE) LAN ports is recommended.
+The optical patch cord connecting the fiber rosette box (ATB) to the ONT should not be bent sharply to prevent macro-bending loss.
+Keep the ONT connected to a surge-protected power outlet or mini-UPS to maintain internet and voice service during short power outages.
+Hardware warranty on purchased ONTs covers manufacturing defects for 12 months from the date of installation.
+Physical damage, water ingress, or lightning damage to the ONT is not covered under standard manufacturer warranty.
+
+## 5. Configuration: PPPoE, VLAN & VoIP
+Internet access on BSNL FTTH is configured using PPPoE authentication over a dedicated data VLAN assigned by the OLT/BNG.
+The PPPoE username typically follows the format of the subscriber telephone/service ID with the `@ftth.bsnl.in` realm.
+Set the WAN connection MTU to 1492 bytes (or 1480 bytes if experiencing fragmentation on certain websites) for optimal PPPoE performance.
+Voice service (VoIP) runs on a separate voice VLAN (commonly VLAN 1830 or region-specific VLAN) with static or DHCP IP addressing.
+To configure the landline, connect a standard analog telephone instrument to the FXS/TEL port on the back of the ONT.
+Always enable NAT and the built-in SPI firewall on the WAN interface when operating the ONT in router mode.
+For advanced enterprise setups, the ONT can be configured in Bridge Mode so an external firewall or router handles PPPoE dialing.
+Change the default ONT web admin password immediately after installation to prevent unauthorized remote configuration changes.
+
+## 6. LED Indicators & Troubleshooting Guide
+POWER LED (Solid Green): Indicates the ONT is receiving normal DC power (typically 12V / 1A or 1.5A).
+PON LED (Solid Green): Indicates successful optical registration and synchronization with the exchange OLT.
+PON LED (Blinking Green): Indicates the ONT is attempting to range or authenticate with the OLT; wait 2 minutes or contact the TIP.
+LOS LED (Off): Normal operating condition indicating healthy optical signal reception.
+LOS LED (Blinking Red): Indicates Loss of Signal due to a broken fiber drop cable, loose patch cord, or upstream OLT/fiber cut.
+INTERNET LED (Solid/Blinking Green): Indicates active PPPoE session and live data traffic flow.
+LAN LED (Solid/Blinking): Indicates an active Ethernet cable link to a PC, switch, or secondary Wi-Fi access point.
+TEL/FXS LED (Solid Green): Indicates VoIP voice line is registered and ready for incoming and outgoing calls.
+If the LOS light is blinking red, gently check whether the green SC/APC patch cord connector is firmly seated at the bottom of the ONT.
+Do not look directly into the end of an unplugged optical fiber cable or patch cord, as invisible laser light can injure eyes.
+If PON is solid green but internet is unavailable, reboot the ONT for 30 seconds and verify PPPoE credentials in the admin panel.
+If Wi-Fi speed is slow on a 100 Mbps plan, connect a laptop directly via Cat6 Ethernet cable to isolate wireless interference.
+
+## 7. Billing, Payments & Disconnection
+BSNL FTTH bills are generated monthly on a postpaid cycle and delivered via SMS, email, and the BSNL Selfcare portal.
+A grace period of 7 days after the due date is provided before outgoing calls or data services are temporarily barred.
+Payments can be made online using UPI, net banking, credit/debit cards via the BSNL Payment Portal or MyBSNL app.
+Keep the digital payment receipt or transaction reference ID until the payment status reflects as cleared in the Selfcare portal.
+Automatic reconnection after clearing overdue bills for a barred connection typically occurs within 1 to 2 hours.
+Connections remaining unpaid beyond the disconnections window may be permanently closed, requiring recovery of the security deposit after final settlement.
+Voluntary disconnection requests must be submitted in writing at the CSC along with a copy of the ID proof and the rented ONT hardware.
+
+## 8. Wi-Fi Optimization & Network Security
+Place the ONT in a central, elevated, open location away from concrete walls, metal cabinets, and microwave ovens.
+Use the 5 GHz Wi-Fi band for high-speed devices located near the router and the 2.4 GHz band for longer range across rooms.
+Configure Wi-Fi encryption to WPA2-PSK (AES) or WPA3-Personal and avoid outdated WEP or TKIP security modes.
+Enable DNS filtering or configure reliable primary/secondary DNS servers if experiencing slow domain name resolution.
+Periodically update the ONT firmware using only vendor-approved or BSNL-verified firmware images.
+Disable WPS (Wi-Fi Protected Setup) and remote WAN management access to reduce exposure to brute-force attacks.
+For home offices handling sensitive data, isolate guest devices on a separate Guest SSID with client isolation enabled.
+
+## 9. Enterprise FTTH, SLAs & Fault Escalation
+Enterprise Bharat Fiber connections include prioritized fault handling with a target Mean Time to Repair (MTTR) of 4 to 8 hours.
+For enterprise leased lines and dedicated ILL (Internet Leased Line) circuits, a 12-month SLA contract is standard.
+Level 1 Support: Contact the local Telecom Infrastructure Partner (TIP) or dial the toll-free BSNL Broadband helpline 1800-4444 / 1500.
+Level 2 Support: Register a docket complaint via the BSNL Selfcare app, portal, or WhatsApp chatbot using the landline/service ID.
+Level 3 Escalation: If a fault remains unresolved beyond 48 hours, escalate to the Sub-Divisional Engineer (SDE) or Divisional Engineer (DE) of the BA.
+Level 4 Escalation: Unresolved chronic faults or billing disputes may be escalated to the General Manager Telecom District (GMTD) or PG Portal.
+Always quote your registered complaint docket number, optical power reading (if visible), and ONT LED status during escalation.
+
+## 10. Frequently Asked Questions (FAQ)
+Q: Can I retain my old copper landline number when migrating to FTTH? A: Yes, copper-to-FTTH number porting is supported subject to exchange feasibility.
+Q: Why does my billing cycle show a different amount in the first month? A: First-month bills include prorated rental plus one-time installation or deposit charges.
+Q: Can I use my own dual-band Wi-Fi router with the BSNL ONT? A: Yes, connect it via Ethernet in Access Point mode or configure the ONT in Bridge Mode.
+Q: How do I check my remaining high-speed FUP data? A: Log in to the BSNL Selfcare portal or use the FUP status page on your registered network.
+Q: What causes frequent disconnections during heavy rain? A: Water ingress in outdoor aerial fiber joint closures or loose rooftop drop-wire connectors.
+Q: Is there a fee for duplicate bill printing at a CSC? A: Paper bills may carry a nominal fee; e-bills sent via email are free of charge.
+EOF
+(.venv) ubuntu@ip-172-31-39-14:~/agentic-rag$ python -m ingestion.pipeline
+2026-12-31 18:17:00,134 | INFO | Skipping unchanged: test.txt
+2026-12-31 18:17:00,135 | INFO | Processing: ftth.txt
+Embedding device: cpu
+2026-12-31 18:17:00,292 | INFO | HTTP Request: GET https://huggingface.co/api/models/BAAI/bge-m3 "HTTP/1.1 200 OK"
+2026-12-31 18:17:00,294 | INFO | Loading SentenceTransformer model from BAAI/bge-m3.
+2026-12-31 18:17:00,387 | INFO | HTTP Request: HEAD https://huggingface.co/BAAI/bge-m3/resolve/main/model.safetensors "HTTP/1.1 404 Not Found"
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-12-31 18:17:00,388 | WARNING | Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-12-31 18:17:00,408 | INFO | HTTP Request: GET https://huggingface.co/api/models/BAAI/bge-m3 "HTTP/1.1 200 OK"
+2026-12-31 18:17:00,463 | INFO | HTTP Request: GET https://huggingface.co/api/models/BAAI/bge-m3/commits/main "HTTP/1.1 200 OK"
+2026-12-31 18:17:00,525 | INFO | HTTP Request: GET https://huggingface.co/api/models/BAAI/bge-m3/discussions?p=0 "HTTP/1.1 200 OK"
+2026-12-31 18:17:00,577 | INFO | HTTP Request: GET https://huggingface.co/api/models/BAAI/bge-m3/commits/refs%2Fpr%2F130 "HTTP/1.1 200 OK"
+2026-12-31 18:17:00,592 | INFO | HTTP Request: HEAD https://huggingface.co/BAAI/bge-m3/resolve/refs%2Fpr%2F130/model.safetensors.index.json "HTTP/1.1 404 Not Found"
+2026-12-31 18:17:00,609 | INFO | HTTP Request: HEAD https://huggingface.co/BAAI/bge-m3/resolve/refs%2Fpr%2F130/model.safetensors "HTTP/1.1 200 OK"
+Loading weights: 100%|████████████████████████████████████████████████████████████| 391/391 [00:00<00:00, 38961.63it/s]
+2026-12-31 18:17:00,856 | INFO | HTTP Request: GET https://huggingface.co/api/models/BAAI/bge-m3/tree/main/additional_chat_templates?recursive=false&expand=false "HTTP/1.1 404 Not Found"
+2026-12-31 18:17:00,875 | INFO | HTTP Request: GET https://huggingface.co/api/models/BAAI/bge-m3/tree/main?recursive=true&expand=false "HTTP/1.1 200 OK"
+2026-12-31 18:17:02,330 | INFO | HTTP Request: GET https://huggingface.co/api/models/BAAI/bge-m3 "HTTP/1.1 200 OK"
+2026-12-31 18:17:02,360 | INFO | HTTP Request: HEAD https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/2_Normalize/config.json "HTTP/1.1 404 Not Found"
+2026-12-31 18:17:18,101 | INFO | Completed: ftth.txt | Parents: 3 | Children: 17
+2026-12-31 18:17:18,101 | INFO | Pipeline completed | Failed: 0
+(.venv) ubuntu@ip-172-31-39-14:~/agentic-rag$ docker exec -it rag-postgres \
+psql -U raguser -d ragdb
+psql (16.16 (Debian 16.16-1.pgdg13+1))
+Type "help" for help.
+
+ragdb=# SELECT id, file_name, version
+FROM knowledge.documents;
+ id | file_name | version 
+----+-----------+---------
+  1 | test.txt  |       1
+  2 | ftth.txt  |       1
+(2 rows)
+
+ragdb=# SELECT COUNT(*)
+FROM knowledge.parent_chunks;
+ count 
+-------
+     4
+(1 row)
+
+ragdb=# SELECT COUNT(*)
+FROM knowledge.child_chunks;
+ count 
+-------
+    18
+(1 row)
+
+ragdb=# SELECT id, vector_dims(embedding)
+FROM knowledge.child_chunks
+LIMIT 5;
+ id | vector_dims 
+----+-------------
+  1 |        1024
+  2 |        1024
+  3 |        1024
+  4 |        1024
+  5 |        1024
+(5 rows)
+
+ragdb=# SELECT id, LEFT(content, 150)
+FROM knowledge.child_chunks
+LIMIT 5;
+ragdb=# SELECT id, content
+FROM knowledge.child_chunks
+WHERE search_vector @@
+plainto_tsquery('simple', 'FTTH');
+ragdb=# 
