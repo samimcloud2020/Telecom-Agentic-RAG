@@ -1,0 +1,466 @@
+*************************************************************
+BGE-Reranker-Parent Chunk Retrieval
+*************************************************************
+✅ Data ingestion
+✅ Hybrid retrieval
+✅ Reciprocal Rank Fusion (RRF)
+
+Now we improve retrieval accuracy and provide complete context to the upcoming LLM.
+****************************************************************
+1. Architecture
+****************************************************************
+               User Query
+                    │
+                    ▼
+          Hybrid Search (Done)
+                    │
+                    ▼
+              RRF Top 10
+                    │
+                    ▼
+        BGE-Reranker-v2-M3       ◄── Implement now
+                    │
+                    ▼
+          Top 5 Child Chunks
+                    │
+                    ▼
+         Parent Chunk Retrieval  ◄── Implement now
+                    │
+                    ▼
+         Remove Duplicate Parents
+                    │
+                    ▼
+          Context + Metadata
+                    │
+                    ▼
+         Relevance Evaluation    ◄── Next phase
+***********************************************************         
+2. Model Configuration
+***********************************************************
+Parameter	Value
+Model---	BAAI/bge-reranker-v2-m3
+Type---	Cross-Encoder
+License---	Apache 2.0
+Device---	NVIDIA GPU
+Precision---	FP16
+Input---	Top 10 child chunks
+Output---	Top 5 child chunks
+Maximum sequence length---	512 tokens
+
+#We will reuse the existing sentence-transformers library.
+***********************************************************
+Step 1: Activate Environment
+***********************************************************
+cd ~/agentic-rag
+
+source .venv/bin/activate
+
+export HF_HOME=/data/models
+************************************************************
+Step 2: Update Configuration
+***********************************************************
+cat >> .env <<'EOF'
+
+RERANKER_MODEL=BAAI/bge-reranker-v2-m3
+RERANKER_TOP_K=5
+RERANKER_BATCH_SIZE=8
+RETRIEVAL_TOP_K=10
+EOF
+
+cat >> config/settings.py <<'EOF'
+
+RERANKER_MODEL = os.environ["RERANKER_MODEL"]
+RERANKER_TOP_K = int(os.environ["RERANKER_TOP_K"])
+RERANKER_BATCH_SIZE = int(os.environ["RERANKER_BATCH_SIZE"])
+RETRIEVAL_TOP_K = int(os.environ["RETRIEVAL_TOP_K"])
+EOF
+
+******************************************************
+Step 3: Create Reranker
+******************************************************
+cat > retrieval/reranker.py <<'EOF'
+import torch
+
+from functools import lru_cache
+from sentence_transformers import CrossEncoder
+
+from config.settings import (
+    RERANKER_MODEL,
+    RERANKER_TOP_K,
+    RERANKER_BATCH_SIZE
+)
+
+
+@lru_cache(maxsize=1)
+def load_reranker():
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    print(f"Reranker device: {device}")
+
+    model = CrossEncoder(
+        RERANKER_MODEL,
+        device=device,
+        max_length=512
+    )
+
+    if device == "cuda":
+        model.half()
+
+    return model
+
+
+def rerank(query, results, top_k=RERANKER_TOP_K):
+
+    if not results:
+        return []
+
+    model = load_reranker()
+
+    pairs = [
+        [query, item["content"]]
+        for item in results
+    ]
+
+    scores = model.predict(
+        pairs,
+        batch_size=RERANKER_BATCH_SIZE,
+        show_progress_bar=False,
+        activation_fn=torch.nn.Sigmoid()
+    )
+
+    ranked = []
+
+    for item, score in zip(results, scores, strict=True):
+
+        ranked.append({
+            **item,
+            "reranker_score": float(score)
+        })
+
+    ranked.sort(
+        key=lambda x: x["reranker_score"],
+        reverse=True
+    )
+
+    return ranked[:top_k]
+EOF
+
+********************************************************
+Step 4: Download and Test Reranker
+********************************************************
+python - <<'PY'
+from retrieval.reranker import rerank
+
+documents = [
+    {
+        "content": "Check optical fiber cable if LOS is blinking red."
+    },
+    {
+        "content": "Broadband monthly billing information."
+    },
+    {
+        "content": "India is located in Asia."
+    }
+]
+
+results = rerank(
+    "Why is my LOS light blinking red?",
+    documents
+)
+
+for r in results:
+    print(round(r["reranker_score"], 4), r["content"])
+PY
+
+#Ranking (illustrative scores):
+
+
+0.9812 Check optical fiber cable if LOS is blinking red.
+0.0123 Broadband monthly billing information.
+0.0001 India is located in Asia.
+
+************************************************************
+Step 5: Parent Chunk Retrieval
+************************************************************
+#Why Parent Retrieval?
+
+Parent Chunk (1000 tokens)
+│
+├── Child 1: Introduction
+├── Child 2: LOS indicator blinking red    ← Matched
+├── Child 3: Troubleshooting steps
+├── Child 4: Router verification
+└── Child 5: Escalation procedure
+
+#Instead of sending only Child 2 to the LLM, retrieve the complete parent chunk.
+
+cat > retrieval/parent_retrieval.py <<'EOF'
+from ingestion.database import get_connection
+
+
+def fetch_parent_chunks(ranked_results, access_group):
+
+    if not ranked_results:
+        return []
+
+    parent_ids = list(dict.fromkeys(
+        item["parent_id"]
+        for item in ranked_results
+    ))
+
+    sql = """
+        SELECT
+            p.id,
+            p.document_id,
+            p.content,
+            p.metadata,
+            d.file_name,
+            d.version,
+            p.chunk_index
+        FROM knowledge.parent_chunks p
+        JOIN knowledge.documents d
+            ON p.document_id = d.id
+        WHERE p.id = ANY(%s)
+          AND d.access_group = %s
+    """
+
+    with get_connection() as conn:
+
+        rows = conn.execute(
+            sql,
+            (parent_ids, access_group)
+        ).fetchall()
+
+    parent_map = {
+        row[0]: {
+            "parent_id": row[0],
+            "document_id": row[1],
+            "content": row[2],
+            "metadata": row[3],
+            "source": row[4],
+            "version": row[5],
+            "chunk_index": row[6]
+        }
+        for row in rows
+    }
+
+    results = []
+    seen = set()
+
+    for item in ranked_results:
+
+        parent_id = item["parent_id"]
+
+        if parent_id in seen:
+            continue
+
+        if parent_id not in parent_map:
+            continue
+
+        parent = parent_map[parent_id]
+
+        parent["reranker_score"] = item["reranker_score"]
+        parent["rrf_score"] = item["rrf_score"]
+        parent["matched_child_id"] = item["id"]
+
+        results.append(parent)
+
+        seen.add(parent_id)
+
+    return results
+EOF
+
+#This provides:
+
+Parent context retrieval.
+Duplicate parent removal.
+Ranking preservation.
+Document access control.
+Source and version metadata.
+Single database query for parent retrieval.
+**********************************************************
+Step 6: Complete Retrieval Pipeline
+**********************************************************
+#Create a single reusable function that LangGraph will call later.
+
+cat > retrieval/pipeline.py <<'EOF'
+import time
+
+from retrieval.hybrid_search import hybrid_search
+from retrieval.reranker import rerank
+from retrieval.parent_retrieval import fetch_parent_chunks
+
+from config.settings import (
+    RETRIEVAL_TOP_K,
+    RERANKER_TOP_K
+)
+
+
+def retrieve_context(query, access_group):
+
+    if not query.strip():
+        return []
+
+    # Step 1: Hybrid search + RRF
+    candidates = hybrid_search(
+        query,
+        access_group=access_group,
+        top_k=RETRIEVAL_TOP_K
+    )
+
+    if not candidates:
+        return []
+
+    # Step 2: Cross-encoder reranking
+    ranked = rerank(
+        query,
+        candidates,
+        top_k=RERANKER_TOP_K
+    )
+
+    # Step 3: Parent retrieval
+    parents = fetch_parent_chunks(
+        ranked,
+        access_group
+    )
+
+    # Step 4: Assign citation labels
+    for index, parent in enumerate(parents, 1):
+        parent["citation"] = f"S{index}"
+
+    return parents
+
+
+if __name__ == "__main__":
+
+    while True:
+
+        query = input("\nEnter query (exit to quit): ")
+
+        if query.lower() == "exit":
+            break
+
+        start = time.perf_counter()
+
+        results = retrieve_context(
+            query,
+            access_group="internal"
+        )
+
+        elapsed = time.perf_counter() - start
+
+        print(f"\nRetrieved parents: {len(results)}")
+        print(f"Retrieval time: {elapsed:.3f} seconds")
+
+        for item in results:
+
+            print("\n" + "=" * 60)
+            print("Citation:", item["citation"])
+            print("Source:", item["source"])
+            print("Document ID:", item["document_id"])
+            print("Parent ID:", item["parent_id"])
+            print("Version:", item["version"])
+            print("RRF Score:", round(item["rrf_score"], 6))
+            print("Reranker Score:",
+                  round(item["reranker_score"], 6))
+
+            print("\nParent Context:")
+            print(item["content"])
+
+EOF
+
+
+***************************************************
+Step 7: Verify and Execute
+****************************************************
+python -m compileall -q retrieval
+python -m retrieval.pipeline
+
+#Test Query
+Why is my LOS indicator blinking red?
+
+
+Retrieved parents: 1
+Retrieval time: 0.185 seconds
+
+============================================================
+Citation: S1
+Source: test.txt
+Document ID: 1
+Parent ID: 1
+Version: 1
+RRF Score: 0.032787
+Reranker Score: 0.984521
+
+Parent Context:
+
+FTTH Troubleshooting Guide
+
+If the LOS indicator is blinking red, verify the
+optical fiber cable connection.
+
+If internet connectivity is unavailable, restart
+the ONT and check the PON indicator.
+
+If the issue persists, contact technical support.
+Timing and scores are illustrative. The first query will take longer because both models load into GPU memory.
+**********************************************************************
+Step 8: Test Relevant and Irrelevant Queries
+*********************************************************************
+#Test	Query	Expected Behaviour
+
+Semantic---	My internet is not working	Relevant troubleshooting documents
+Keyword---	LOS	Documents containing LOS
+Contextual---	Red light on my fiber router	Relevant troubleshooting documents
+Multilingual---	मेरा इंटरनेट क्यों नहीं चल रहा है?	Test multilingual retrieval
+Irrelevant---	Who is the president of America?	Ideally low reranker scores
+Irrelevant---	How to cook biryani?	Ideally low reranker scores
+**********************************************************************************
+Important: Currently, even irrelevant queries may return documents. 
+We will implement rejection and fallback in Phase 1.5. 
+Reranker scores are relevance signals, not calibrated probabilities.
+*************************************************************************************
+
+Step 9: Verify GPU Memory
+Keep retrieval running and open another SSH terminal.
+
+nvidia-smi
+Approximate model weight memory:
+
+Model	GPU Memory (FP16)
+BGE-M3	~1.1 GB
+BGE-Reranker-v2-M3	~1.1 GB
+CUDA runtime and working memory	Additional, workload-dependent
+Check actual utilization before deploying Qwen3-8B on the same GPU.
+
+Updated Project Structure
+agentic-rag/
+│
+├── config/
+│   └── settings.py
+│
+├── database/
+│   └── schema.sql
+│
+├── ingestion/
+│   ├── parser.py
+│   ├── cleaner.py
+│   ├── chunker.py
+│   ├── embedding.py
+│   ├── database.py
+│   └── pipeline.py
+│
+├── retrieval/
+│   ├── __init__.py
+│   ├── vector_search.py
+│   ├── keyword_search.py
+│   ├── rrf.py
+│   ├── hybrid_search.py
+│   ├── reranker.py            ← NEW
+│   ├── parent_retrieval.py    ← NEW
+│   └── pipeline.py            ← NEW
+│
+├── .env
+└── requirements.txt
+*******************************************************
