@@ -1,5 +1,9 @@
 # Telecom-Agentic-RAG-ChatBot(Open Source Model & Open Source Embedding)
 
+![Telecom Agentic RAG Architecture Main Flow](docs/rag-arch.png)
+
+********************************************************************************
+
 ![Telecom Agentic RAG Architecture](docs/telecom-agentic-rag.png)
 
 ***********************************************************************************
