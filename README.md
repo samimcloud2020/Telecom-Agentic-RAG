@@ -7,4 +7,6 @@
 ![Telecom Agentic RAG Architecture](docs/arch.png)
 
 *************************************************************************************
-[Display Text]()
+[Aws EC2- Data Ingestion Pipeline](docs/Phase 1 AWS EC2 — Data Ingestion Pipeline.txt)
+
+
