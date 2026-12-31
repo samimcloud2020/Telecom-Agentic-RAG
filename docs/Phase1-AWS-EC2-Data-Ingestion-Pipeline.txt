@@ -138,5 +138,13 @@ graphs—sparse "expressway" layers at the top and denser local layers
 at the bottom—so a query jumps straight into the right neighborhood 
 before refining candidates.
 ************************************************************
-
+Alternative Instances
+************************************************************
+Instance	GPU	VRAM	RAM	Usage
+m6i.xlarge	CPU only	—	16 GiB	Low-cost ingestion
+g4dn.xlarge	NVIDIA T4	16 GB	16 GiB	Budget GPU ingestion
+g5.xlarge	A10G	24 GB	16 GiB	Recommended starting point
+g5.2xlarge	A10G	24 GB	32 GiB	Larger ingestion workloads
+g6.xlarge	NVIDIA L4	24 GB	16 GiB	Alternative GPU instance
+*************************************************************
 
