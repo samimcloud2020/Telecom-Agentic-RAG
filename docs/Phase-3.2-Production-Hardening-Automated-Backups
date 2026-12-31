@@ -1,0 +1,900 @@
+*****************************************************
+Phase-3.2-Production-Hardening-Automated-Backups
+Your complete Agentic RAG application is now deployed. 
+This phase focuses on security, data protection, recovery and service reliability.
+*****************************************************************
+
+We will reuse your existing infrastructure and add AWS S3 for off-server backups.
+**********************************************************************
+1. Production Hardening Architecture
+*********************************************************************
+                  AWS Route 53
+                       │
+                 NGINX + HTTPS
+                       │
+                Security Controls
+                       │
+                   FastAPI
+                       │
+          Least-Privilege DB Access
+                       │
+              Agentic RAG Engine
+                       │
+     ┌─────────────────┼─────────────────┐
+     ▼                 ▼                 ▼
+ PostgreSQL          Valkey           Ollama
+     │
+     ▼
+ Automated Backup
+     │
+     ├── Local Backup (7 days)
+     │
+     ├── AWS S3 Backup (30 days)
+     │
+     └── EBS Snapshot (AWS Backup)
+----------------------------------------     
+2. Implementation Checklist
+----------------------------------------
+Component	Configuration
+PostgreSQL permissions	Least-privilege application user
+Secrets	Restricted file permissions
+PostgreSQL backup	Daily
+Document backup	Daily
+Local retention	7 days
+S3 retention	30 days
+EBS backup	Daily snapshot
+Backup verification	Actual database restoration
+Docker logs	Size rotation
+OS security updates	Automatic
+Service recovery	systemd and Docker
+Public ports	80, 443 only; restricted SSH
+********************************************************
+Step 1: Create Backup Directories
+*******************************************************
+cd ~/agentic-rag
+
+source .venv/bin/activate
+
+mkdir -p scripts
+
+mkdir -p /data/backups/daily
+
+mkdir -p /data/backups/config
+
+chmod 700 /data/backups
+
+chmod 700 /data/backups/daily
+
+chmod 700 /data/backups/config
+#Check available storage:
+
+df -h /data
+
+du -sh /data/postgres /data/documents /data/models 2>/dev/null
+#Use sudo du if PostgreSQL directory permissions prevent inspection.
+********************************************************************
+Step 2: Create Automated Database and Document Backup
+*********************************************************************
+nano scripts/backup.sh
+#Paste:
+
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+umask 077
+
+DATE=$(date -u +%Y-%m-%d_%H-%M-%S)
+
+BACKUP_ROOT="/data/backups/daily"
+
+BACKUP_DIR="$BACKUP_ROOT/$DATE"
+
+PROJECT="/home/ubuntu/agentic-rag"
+
+DB_CONTAINER="rag-postgres"
+
+DB_USER="raguser"
+
+DB_NAME="ragdb"
+
+mkdir -p "$BACKUP_DIR"
+
+echo "[$(date)] Starting backup"
+
+# PostgreSQL backup
+docker exec "$DB_CONTAINER" \
+    pg_dump \
+    -U "$DB_USER" \
+    -d "$DB_NAME" \
+    -Fc \
+    --no-owner \
+    --no-acl \
+    > "$BACKUP_DIR/ragdb.dump"
+
+# Verify backup archive
+test -s "$BACKUP_DIR/ragdb.dump"
+
+docker exec -i "$DB_CONTAINER" \
+    pg_restore --list \
+    < "$BACKUP_DIR/ragdb.dump" \
+    > /dev/null
+
+echo "Database backup completed"
+
+# Original document backup
+tar -czf "$BACKUP_DIR/documents.tar.gz" \
+    -C /data documents
+
+echo "Document backup completed"
+
+# Application source backup
+tar \
+    --exclude='.venv' \
+    --exclude='.env' \
+    --exclude='.env.*' \
+    --exclude='.git' \
+    --exclude='node_modules' \
+    --exclude='__pycache__' \
+    --exclude='*.bak' \
+    --exclude='*.log' \
+    -czf "$BACKUP_DIR/application.tar.gz" \
+    -C "$PROJECT" .
+
+echo "Application backup completed"
+
+# Generate checksums
+(
+    cd "$BACKUP_DIR"
+
+    sha256sum \
+        ragdb.dump \
+        documents.tar.gz \
+        application.tar.gz \
+        > SHA256SUMS
+)
+
+echo "Checksums generated"
+
+# Upload to S3 when configured
+if [[ -f "$HOME/.rag-backup.conf" ]]; then
+
+    source "$HOME/.rag-backup.conf"
+
+    aws s3 cp \
+        "$BACKUP_DIR/" \
+        "s3://${S3_BUCKET}/daily/${DATE}/" \
+        --recursive \
+        --only-show-errors \
+        --sse AES256
+
+    echo "S3 upload completed"
+
+fi
+
+# Remove old local backups
+find "$BACKUP_ROOT" \
+    -mindepth 1 \
+    -maxdepth 1 \
+    -type d \
+    -mtime +6 \
+    -exec rm -rf -- {} +
+
+echo "[$(date)] Backup completed successfully"
+
+
+Make executable:
+
+chmod +x scripts/backup.sh
+Execute:
+
+./scripts/backup.sh
+Verify:
+
+ls -lh /data/backups/daily/
+du -sh /data/backups/daily/*
+Expected structure:
+
+/data/backups/daily/
+└── 2026-07-01_02-00-00/
+    ├── ragdb.dump
+    ├── documents.tar.gz
+    ├── application.tar.gz
+    └── SHA256SUMS
+The database backup includes your knowledge base, vector embeddings, authentication users and long-term memory.
+
+Valkey session memory does not require persistent backups.
+
+Step 3: Verify Backup Integrity
+LATEST=$(ls -1dt /data/backups/daily/*/ | head -1)
+(cd "$LATEST" && sha256sum -c SHA256SUMS)
+Expected:
+
+ragdb.dump: OK
+documents.tar.gz: OK
+application.tar.gz: OK
+*********************************************
+Step 4: Test Actual Database Restoration
+Never test restoration directly on your production ragdb database.
+****************************************************
+#Create a separate temporary database.
+
+docker exec rag-postgres \
+createdb -U raguser ragdb_restore_test
+#Restore:
+
+docker exec -i rag-postgres \
+pg_restore \
+-U raguser \
+-d ragdb_restore_test \
+--no-owner \
+--no-acl \
+--exit-on-error \
+< "$LATEST/ragdb.dump"
+#Verify restored data:
+
+docker exec rag-postgres \
+psql -U raguser -d ragdb_restore_test \
+-c "
+SELECT
+    (SELECT COUNT(*) FROM knowledge.documents)
+        AS documents,
+    (SELECT COUNT(*) FROM knowledge.parent_chunks)
+        AS parents,
+    (SELECT COUNT(*) FROM knowledge.child_chunks)
+        AS children,
+    (SELECT COUNT(*) FROM auth.users)
+        AS users,
+    (SELECT COUNT(*) FROM memory.user_memories)
+        AS memories;
+"
+#Verify embeddings:
+
+docker exec rag-postgres \
+psql -U raguser -d ragdb_restore_test \
+-c "
+SELECT vector_dims(embedding)
+FROM knowledge.child_chunks
+LIMIT 5;
+"
+Expected:
+
+1024
+#Compare with production counts, then remove only the test database:
+
+docker exec rag-postgres \
+dropdb -U raguser ragdb_restore_test
+#A successful restoration is more meaningful than simply checking that a backup file exists.
+**************************************************
+Step 5: Configure AWS S3 Backup
+Your local backups are on the same EC2 storage, so off-server backups are essential.
+*********************************************************
+
+5.1 Create S3 Bucket
+AWS Console:
+
+S3
+ → Create Bucket
+#Recommended configuration:
+
+Setting	Value
+Bucket name	samimai-rag-backups-<account-id>
+Region	ap-south-1
+Block public access	Enable all
+Versioning	Enable
+Encryption	SSE-S3
+Object ownership	Bucket owner enforced
+Lifecycle	30 days
+Replace <account-id> with your actual AWS account ID or another unique suffix.
+
+5.2 Create IAM Role
+IAM
+ → Roles
+ → Create Role
+ → AWS Service
+ → EC2
+Role name:
+
+SamimAI-EC2-Backup-Role
+If EC2 already has an IAM role, add the following policy to that role instead.
+
+Create an inline policy:
+
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "UploadRAGBackups",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": "arn:aws:s3:::YOUR-BUCKET-NAME/daily/*"
+    }
+  ]
+}
+Replace YOUR-BUCKET-NAME.
+
+This backup role deliberately does not allow downloading or deleting existing backup objects.
+Use a separate administrator or recovery role for restoration.
+
+Attach the IAM role:
+
+EC2
+ → Instances
+ → Select Instance
+ → Actions
+ → Security
+ → Modify IAM Role
+Do not store AWS access keys in .env.
+
+5.3 Install AWS CLI
+Check:
+
+aws --version
+If not installed:
+
+sudo apt install -y unzip curl
+cd /tmp
+
+curl -fsSL \
+"https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" \
+-o awscliv2.zip
+unzip -q awscliv2.zip
+
+sudo ./aws/install
+Verify IAM role:
+
+aws sts get-caller-identity
+Return to project:
+
+cd ~/agentic-rag
+5.4 Configure S3 Upload
+nano ~/.rag-backup.conf
+Add:
+
+S3_BUCKET="samimai-rag-backups-651706775874"
+export AWS_DEFAULT_REGION="ap-south-1"
+chmod 600 ~/.rag-backup.conf
+Run backup again:
+
+./scripts/backup.sh
+Expected:
+
+Database backup completed
+Document backup completed
+Application backup completed
+Checksums generated
+S3 upload completed
+Backup completed successfully
+Verify through AWS S3 Console.
+
+S3 Folder Structure
+samimai-rag-backups/
+└── daily/
+    ├── 2026-07-01_02-00-00/
+    │   ├── ragdb.dump
+    │   ├── documents.tar.gz
+    │   ├── application.tar.gz
+    │   └── SHA256SUMS
+    │
+    └── 2026-07-02_02-00-00/
+Configure S3 lifecycle rules for both current and noncurrent versions so storage does not grow indefinitely.
+************************************************
+Step 6: Schedule Automatic Daily Backups
+************************************************
+crontab -e
+#Add these lines without removing ingestion or memory cleanup jobs:
+
+PATH=/usr/local/bin:/usr/bin:/bin
+
+15 2 * * * /usr/bin/flock -n /home/ubuntu/agentic-rag/ingestion.lock /home/ubuntu/agentic-rag/scripts/backup.sh >> /data/logs/backup.log 2>&1
+#This uses your existing ingestion lock to prevent backup and scheduled 
+#ingestion from running simultaneously. A scheduled backup is skipped if ingestion 
+#still holds the lock, so monitor backup freshness.
+
+Verify:
+
+crontab -l
+Recommended schedule:
+
+Task	Schedule
+Document ingestion	Every 30 minutes
+Database + Document backup	Daily 02:15
+Memory cleanup	Daily 03:00
+SSL renewal	Certbot automatic
+Monitoring scrape	Every 15 seconds
+Check server timezone:
+
+timedatectl
+Monitor backup logs:
+
+tail -f /data/logs/backup.log
+Step 7: PostgreSQL Least-Privilege Access
+Your existing FastAPI application uses raguser, which was created as the PostgreSQL administrative account.
+
+We will create a separate restricted account for FastAPI.
+
+Database Permission Design
+Permission	Administrator	FastAPI
+Read knowledge documents	✅	✅
+Modify embeddings	✅	❌
+Delete knowledge documents	✅	❌
+Read authentication users	✅	✅
+Create authentication users	✅	❌
+Manage conversational memory	✅	✅
+Drop database	✅	❌
+Create extensions	✅	❌
+Generate password:
+
+APP_DB_PASSWORD=$(openssl rand -hex 32)
+#Create role:
+
+docker exec -i -e APP_DB_PASSWORD="$APP_DB_PASSWORD" rag-postgres \
+  psql -v ON_ERROR_STOP=1 -U raguser -d ragdb -v app_pw="$APP_DB_PASSWORD" <<'SQL'
+
+CREATE ROLE rag_api
+LOGIN
+PASSWORD :'app_pw'
+NOSUPERUSER
+NOCREATEDB
+NOCREATEROLE
+NOREPLICATION;
+
+GRANT CONNECT ON DATABASE ragdb TO rag_api;
+
+GRANT USAGE ON SCHEMA knowledge TO rag_api;
+GRANT USAGE ON SCHEMA memory TO rag_api;
+GRANT USAGE ON SCHEMA auth TO rag_api;
+
+GRANT SELECT ON ALL TABLES IN SCHEMA knowledge TO rag_api;
+GRANT SELECT ON auth.users TO rag_api;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON memory.user_memories TO rag_api;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA memory TO rag_api;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA knowledge
+  GRANT SELECT ON TABLES TO rag_api;
+
+SQL
+
+
+
+
+#Run the role creation only once.
+
+#Configure FastAPI Database Credentials
+#We will use a separate root-protected systemd environment file, 
+#leaving the existing ingestion configuration unchanged for now.
+
+sudo mkdir -p /etc/rag-api
+printf 'DB_USER=rag_api\nPOSTGRES_PASSWORD=%s\n' \
+"$APP_DB_PASSWORD" \
+| sudo tee /etc/rag-api/database.env > /dev/null
+
+sudo chmod 600 /etc/rag-api/database.env
+
+sudo chown root:root /etc/rag-api/database.env
+
+unset APP_DB_PASSWORD
+
+#Create systemd override:
+
+sudo mkdir -p /etc/systemd/system/rag-api.service.d
+sudo tee \
+/etc/systemd/system/rag-api.service.d/database.conf \
+> /dev/null <<'EOF'
+[Service]
+EnvironmentFile=/etc/rag-api/database.env
+EOF
+
+
+Your existing load_dotenv() does not override environment variables supplied by systemd.
+
+Restart:
+
+sudo systemctl daemon-reload
+
+sudo systemctl restart rag-api
+Verify:
+
+sudo systemctl status rag-api --no-pager
+curl -s \
+--unix-socket /run/rag-api/uvicorn.sock \
+http://localhost/health \
+| python3 -m json.tool
+
+Verify active database connections while making API requests:
+
+docker exec rag-postgres \
+psql -U raguser -d ragdb \
+-c "
+SELECT usename, state
+FROM pg_stat_activity
+WHERE datname='ragdb';
+"
+
+Remember to retain the role creation and grant SQL securely for disaster recovery, 
+because the pg_dump backup excludes server-wide roles and privileges.
+
+Remaining security improvement: The ingestion process still uses the administrative 
+database account. For stronger isolation, separate ingestion and API operating-system users 
+and move ingestion to its own restricted database role before onboarding real customers.
+************************************************
+Step 8: Secure Application Secrets
+************************************************
+cd ~/agentic-rag
+chmod 600 .env
+
+chmod 600 ~/.rag-db.env
+
+chmod 600 ~/.rag-backup.conf
+Update .gitignore:
+
+cat >> .gitignore <<'EOF'
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.crt
+
+# Runtime
+.venv/
+__pycache__/
+*.pyc
+*.log
+*.lock
+
+# Database backups
+*.dump
+*.sql.gz
+*.tar.gz
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Temporary backups
+*.bak
+EOF
+
+Do not commit secrets or database backups to GitHub. 
+Store recovery copies of necessary secrets in an encrypted password manager or AWS Secrets Manager.
+***********************************************************
+Step 9: Configure Docker Log Rotation
+***********************************************************
+Without log rotation, Docker logs can consume the entire EBS disk.
+
+Check existing configuration:
+
+sudo cat /etc/docker/daemon.json
+If the file does not exist, that is fine.
+
+Safely merge log rotation configuration:
+
+sudo python3 - <<'PY'
+import json
+from pathlib import Path
+
+path = Path("/etc/docker/daemon.json")
+
+config = {}
+
+if path.exists():
+
+    existing = path.read_text().strip()
+
+    if existing:
+        config = json.loads(existing)
+
+    path.with_suffix(".json.bak").write_text(existing)
+
+config["log-driver"] = "json-file"
+
+config["log-opts"] = {
+    "max-size": "10m",
+    "max-file": "3"
+}
+
+path.parent.mkdir(parents=True, exist_ok=True)
+
+path.write_text(
+    json.dumps(config, indent=2)
+)
+
+print("Docker logging configuration updated")
+PY
+
+Validate:
+
+sudo dockerd --validate \
+--config-file=/etc/docker/daemon.json
+
+During a maintenance window:
+
+sudo systemctl restart docker
+
+sudo systemctl restart rag-api
+docker ps
+
+Note: Docker's new logging defaults apply to newly created containers. 
+Existing containers must be recreated with their original volume mounts 
+and settings during maintenance to inherit these limits.
+**********************************************************
+Step 10: Configure Application Log Rotation
+**********************************************************
+sudo nano /etc/logrotate.d/agentic-rag
+Paste:
+
+/data/logs/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su ubuntu ubuntu
+}
+
+Ensure the log directory is writable by the operating account:
+
+sudo chown ubuntu:ubuntu /data/logs
+
+sudo chmod 750 /data/logs
+Test configuration:
+
+sudo logrotate -d /etc/logrotate.d/agentic-rag
+NGINX already includes log rotation on Ubuntu. Verify your custom NGINX logs are covered:
+
+sudo cat /etc/logrotate.d/nginx
+
+Step 11: Enable Automatic OS Security Updates
+sudo apt update
+sudo apt install -y unattended-upgrades
+sudo dpkg-reconfigure -plow unattended-upgrades
+Select:
+
+Yes
+Verify:
+
+sudo systemctl status unattended-upgrades --no-pager
+Keep automatic reboot disabled unless you have scheduled a maintenance window.
+
+Step 12: Configure AWS EBS Snapshot Backup
+AWS Console:
+
+AWS Backup
+ → Backup Plans
+ → Create Backup Plan
+Recommended:
+
+Configuration	Value
+Backup plan	SamimAI-Production
+Resource	EC2 instance and its EBS volumes
+Schedule	Daily
+Retention	7 days
+Backup vault	Encrypted
+Backup window	Low traffic time
+Cross-region copy	Optional
+Alternatively, use Amazon Data Lifecycle Manager for scheduled EBS snapshots.
+
+Backup Strategy
+Production EC2
+     │
+     ├── PostgreSQL logical backup
+     │       └── S3 (30 days)
+     │
+     ├── Documents + application
+     │       └── S3 (30 days)
+     │
+     └── EC2 / EBS backup
+             └── AWS Backup (7 days)
+EBS snapshots complement PostgreSQL logical backups; they do not replace database restoration tests.
+
+AWS storage and snapshot charges apply.
+
+Step 13: Verify Network Security
+sudo ss -ltnp
+Expected configuration:
+
+Service	Listening Address	Public
+SSH	Port 22	Restricted IP
+NGINX	Port 80	Yes
+NGINX	Port 443	Yes
+FastAPI	Unix socket	No
+PostgreSQL	127.0.0.1:5432	No
+Valkey	127.0.0.1:6379	No
+Ollama	127.0.0.1:11434	No
+Grafana	127.0.0.1:3000	No
+Prometheus	127.0.0.1:9090	No
+Node Exporter	127.0.0.1:9100	No
+Metrics endpoint	127.0.0.1:9101	No
+Verify Docker restart policies:
+
+docker inspect \
+--format '{{.Name}} : {{.HostConfig.RestartPolicy.Name}}' \
+$(docker ps -aq)
+
+Expected for your six running application containers:
+
+/rag-postgres : unless-stopped
+/rag-ollama : unless-stopped
+/rag-valkey : unless-stopped
+/rag-prometheus : unless-stopped
+/rag-grafana : unless-stopped
+/rag-node-exporter : unless-stopped
+
+Step 14: Create Single Production Health Check Script
+nano scripts/healthcheck.sh
+Paste:
+
+#!/usr/bin/env bash
+
+echo "========================================"
+echo " SAMIMAI PRODUCTION HEALTH CHECK"
+echo "========================================"
+
+echo ""
+echo "SYSTEM SERVICES"
+echo "---------------"
+
+for service in nginx docker rag-api; do
+    echo "$service: $(systemctl is-active "$service")"
+done
+
+echo ""
+echo "DOCKER CONTAINERS"
+echo "-----------------"
+
+docker ps --format "table {{.Names}}\t{{.Status}}"
+
+echo ""
+echo "APPLICATION HEALTH"
+echo "------------------"
+
+curl -sS --max-time 15 \
+    --unix-socket /run/rag-api/uvicorn.sock \
+    http://localhost/health \
+    | python3 -m json.tool
+
+echo ""
+echo "WEBSITE STATUS"
+echo "--------------"
+
+for domain in api.samimai.in chat.samimai.in; do
+
+    curl -sS --max-time 15 \
+        -o /dev/null \
+        -w "$domain: %{http_code}\n" \
+        "https://$domain/"
+
+done
+
+echo ""
+echo "DATABASE"
+echo "--------"
+
+docker exec rag-postgres \
+    pg_isready -U raguser -d ragdb
+
+echo ""
+echo "VALKEY"
+echo "------"
+
+docker exec rag-valkey valkey-cli ping
+
+echo ""
+echo "OLLAMA MODELS"
+echo "-------------"
+
+docker exec rag-ollama ollama list
+
+echo ""
+echo "PROMETHEUS"
+echo "----------"
+
+curl -sS --max-time 5 \
+    http://127.0.0.1:9090/-/healthy
+
+echo ""
+echo "GRAFANA"
+echo "-------"
+
+curl -sS --max-time 5 \
+    http://127.0.0.1:3000/api/health
+
+echo ""
+echo ""
+echo "DISK"
+echo "----"
+
+df -h /data
+
+echo ""
+echo "MEMORY"
+echo "------"
+
+free -h
+
+echo ""
+echo "LATEST BACKUPS"
+echo "--------------"
+
+ls -1dt /data/backups/daily/*/ 2>/dev/null | head -3
+
+echo ""
+echo "========================================"
+echo " HEALTH CHECK COMPLETED"
+echo "========================================"
+
+Execute:
+
+chmod +x scripts/healthcheck.sh
+./scripts/healthcheck.sh
+
+From now on, this single command gives a quick operational overview of your deployment.
+*******************************************************
+Step 15: Production Recovery Checklist
+******************************************************
+Failure	Recovery Method
+FastAPI crash	systemd automatic restart
+NGINX failure	Restart NGINX
+PostgreSQL container crash	Docker restart
+Database corruption	Restore verified PostgreSQL backup
+Accidental document deletion	Restore from S3
+Valkey failure	Restart; temporary sessions reset
+Ollama failure	Restart container
+EC2 volume failure	Restore EBS backup
+Complete EC2 failure	AWS Backup recovery + Elastic IP reassociation
+SSL expiration	Certbot automatic renewal
+Application deployment failure	Restore application files and dependencies
+Initial Recovery Targets
+Metric	Target
+Recovery Point Objective (RPO)	24 hours
+Recovery Time Objective (RTO)	1–4 hours
+Local backup retention	7 days
+S3 backup retention	30 days
+EBS snapshot retention	7 days
+Restoration testing	Monthly
+These are targets, not measured guarantees. Verify them during an actual recovery exercise.
+
+Updated Project Structure
+agentic-rag/
+│
+├── api/
+├── agent/
+├── config/
+├── database/
+├── ingestion/
+├── retrieval/
+├── llm/
+├── rag/
+├── memory/
+├── security/
+├── monitoring/
+├── frontend/
+│
+├── scripts/                    ← NEW
+│   ├── backup.sh
+│   └── healthcheck.sh
+│
+├── .env
+├── .gitignore
+└── requirements.txt
+
+
+/data/
+├── documents/
+├── processed/
+├── postgres/
+├── models/
+├── logs/
+└── backups/
+    ├── daily/
+    └── config/
+************************************************************
