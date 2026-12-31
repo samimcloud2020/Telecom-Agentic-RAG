@@ -16,5 +16,5 @@
 
 ![Telecom Agentic RAG Architecture](docs/postgressql-pgvector.png)
 
-# **[Aws EC2- Data-Ingestion-Pipeline-Implementation](docs/Phase 1.2-Data-Ingestion-Pipeline-Implementation)**
+# **[Aws EC2- Data-Ingestion-Pipeline-Implementation](docs/Phase-1.2-Data-Ingestion-Pipeline-Implementation.txt)**
 
