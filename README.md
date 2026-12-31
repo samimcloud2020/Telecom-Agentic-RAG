@@ -1,4 +1,4 @@
-# Telecom-Agentic-RAG
+# Telecom-Agentic-RAG(Open Source Model & Open Source Embedding)
 
 ![Telecom Agentic RAG Architecture](docs/telecom-agentic-rag.png)
 
