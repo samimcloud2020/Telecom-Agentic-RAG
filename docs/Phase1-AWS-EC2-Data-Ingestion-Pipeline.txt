@@ -174,4 +174,52 @@ Port	Service	Source
 8001	vLLM	Do not expose publicly  #if vLLM use
 For ingestion, only SSH is required. Alternatively, use AWS Systems Manager Session Manager.
 ********************************************************************
-***********************************************************************
+Project Structure
+********************************************************************
+agentic-rag/
+├── .venv/
+├── .env
+├── requirements.txt
+│
+├── ingestion/
+│   ├── parser.py          # Docling
+│   ├── cleaner.py         # Cleaning and deduplication
+│   ├── chunker.py         # Parent-child chunking
+│   ├── embedding.py       # BGE-M3
+│   ├── database.py        # PostgreSQL operations
+│   └── pipeline.py        # Main ingestion workflow
+│
+├── database/
+│   └── schema.sql
+│
+└── config/
+    └── settings.py
+
+mkdir -p ingestion database config
+
+touch ingestion/{parser,cleaner,chunker,embedding,database,pipeline}.py
+
+touch database/schema.sql config/settings.py
+
+pip freeze > requirements.txt
+
+***************************************************************
+Ingestion Configuration
+*************************************************************
+Parameter	Initial Value
+Parser----	Docling
+Embedding-----	BAAI/bge-m3
+Dimensions----	1024
+Precision----	FP16
+Parent chunk----	1,000 tokens
+Child chunk---	250 tokens
+Overlap----	40 tokens
+Embedding batch size----	16
+Similarity----	Cosine
+Vector index---	HNSW
+Keyword index	PostgreSQL---- GIN
+Deduplication----	SHA-256 file checksum
+Scheduling---	Cron
+Ingestion workers----	1 initially
+************************************************************
+
