@@ -189,7 +189,7 @@ jobs:
     timeout-minutes: 30
 
     env:
-      AWS_REGION: ap-south-1
+      AWS_REGION: us-east-1
       INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
       DEPLOY_BUCKET: ${{ vars.DEPLOY_BUCKET }}
 
