@@ -1,0 +1,35 @@
+import secrets
+
+from fastapi import Depends, HTTPException
+from fastapi.security import APIKeyHeader
+
+from config.settings import (
+    API_KEY,
+    API_USER_ID,
+    API_ACCESS_GROUP
+)
+
+
+api_key_header = APIKeyHeader(
+    name="X-API-Key",
+    auto_error=False
+)
+
+
+def get_current_user(
+    api_key: str | None = Depends(api_key_header)
+):
+
+    if not api_key or not secrets.compare_digest(
+        api_key.encode(),
+        API_KEY.encode()
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid API key"
+        )
+
+    return {
+        "user_id": API_USER_ID,
+        "access_group": API_ACCESS_GROUP
+    }
