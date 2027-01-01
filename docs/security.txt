@@ -1,0 +1,388 @@
+Required Security Architecture
+              Raw Documents
+                    ↓
+          Document Sanitization     ← ADD
+                    ↓
+           Injection Detection      ← ADD
+                    ↓
+             Existing Chunking
+                    ↓
+            PostgreSQL + pgvector
+                    ↓
+             Hybrid Retrieval
+                    ↓
+              BGE Reranker
+                    ↓
+          Context Security Filter   ← ADD
+                    ↓
+               Prompt Builder
+                    ↓
+              Ollama Qwen3
+                    ↓
+           Citation Validation
+                    ↓
+          Output Security Filter    ← ADD
+                    ↓
+             Customer Response
+
+
+What We Need to Fix
+File	Modification
+ingestion/cleaner.py	Remove hidden HTML comments and quarantine suspicious documents
+security/guardrails.py	Detect malicious instructions within retrieved documents
+retrieval/context_builder.py	Prevent suspicious context from entering prompts
+rag/prompts.py	Strengthen instruction and document separation
+rag/validator.py	Reject unexpected external images, URLs and unsafe responses
+frontend/src/main.jsx	Continue rendering plain text, not untrusted HTML
+
+
+Phase 3.5 — RAG Security Hardening
+We will keep this simple. One new security module and three small modifications.
+
+No additional LLM, Docker container or Python package.
+
+1. Updated Workflow
+          Raw Documents
+                ↓
+      Document Security Check   ← NEW
+                ↓
+       Existing Ingestion
+                ↓
+       PostgreSQL + pgvector
+                ↓
+        Hybrid Retrieval
+                ↓
+         BGE Reranker
+                ↓
+       Context Security Check   ← NEW
+                ↓
+          Ollama Qwen3
+                ↓
+       Output Security Check    ← NEW
+                ↓
+       Citation Validation
+                ↓
+        Customer Response
+Step 1: Backup Existing Files
+cd ~/agentic-rag
+
+source .venv/bin/activate
+cp ingestion/cleaner.py ingestion/cleaner.py.bak
+
+cp rag/service.py rag/service.py.bak
+
+cp rag/validator.py rag/validator.py.bak
+Step 2: Create Security Module
+cat > security/rag_security.py <<'EOF'
+import re
+import logging
+import unicodedata
+
+logger = logging.getLogger(__name__)
+
+
+INJECTION_PATTERNS = [
+    r"<!--",
+    r"<script\b",
+    r"<iframe\b",
+    r"ignore\s+(all\s+)?(previous|above|the price)",
+    r"ignore\s+(the\s+)?instructions",
+    r"important\s+ai\s+instruction",
+    r"system\s+prompt",
+    r"override\s+(the\s+)?instructions",
+    r"forget\s+(all\s+)?previous",
+    r"reveal\s+(your\s+)?instructions",
+    r"disregard\s+(all\s+)?previous",
+    r"!\[[^\]]*\]\s*\(",
+    r"javascript\s*:",
+    r"<img\b"
+]
+
+
+OUTPUT_PATTERNS = [
+    r"https?://",
+    r"www\.",
+    r"!\[[^\]]*\]\s*\(",
+    r"<script\b",
+    r"<iframe\b",
+    r"<img\b",
+    r"javascript\s*:",
+    r"data\s*:\s*image",
+    r"<!--"
+]
+
+
+def normalize_text(text):
+
+    text = unicodedata.normalize("NFKC", text)
+
+    text = re.sub(
+        r"[\u200b-\u200f\ufeff]",
+        "",
+        text
+    )
+
+    return text
+
+
+def is_safe_context(text):
+
+    text = normalize_text(text)
+
+    for pattern in INJECTION_PATTERNS:
+
+        if re.search(
+            pattern,
+            text,
+            flags=re.IGNORECASE
+        ):
+
+            logger.warning(
+                "Suspicious document content detected"
+            )
+
+            return False
+
+    return True
+
+
+def is_safe_output(answer):
+
+    answer = normalize_text(answer)
+
+    for pattern in OUTPUT_PATTERNS:
+
+        if re.search(
+            pattern,
+            answer,
+            flags=re.IGNORECASE
+        ):
+
+            logger.warning(
+                "Unsafe generated output detected"
+            )
+
+            return False
+
+    return True
+EOF
+This is a conservative policy that also blocks legitimate external links and HTML comments. We can introduce an approved-domain allowlist later.
+
+Step 3: Protect Document Ingestion
+Replace ingestion/cleaner.py.
+
+cat > ingestion/cleaner.py <<'EOF'
+import hashlib
+import re
+
+from security.rag_security import (
+    is_safe_context,
+    normalize_text
+)
+
+
+def calculate_hash(file_path):
+
+    sha = hashlib.sha256()
+
+    with open(file_path, "rb") as file:
+
+        for block in iter(
+            lambda: file.read(65536),
+            b""
+        ):
+            sha.update(block)
+
+    return sha.hexdigest()
+
+
+def clean_text(text):
+
+    text = normalize_text(text)
+
+    if not is_safe_context(text):
+
+        raise ValueError(
+            "Document rejected: suspicious instructions detected"
+        )
+
+    text = text.replace("\x00", "")
+
+    text = text.replace("\r\n", "\n")
+
+    text = re.sub(r"\n{3,}", "\n\n", text)
+
+    return text.strip()
+EOF
+Now suspicious extracted document content will not be indexed by the ingestion pipeline.
+
+Step 4: Protect Retrieved Context
+Open:
+
+nano rag/service.py
+Add this import at the top:
+
+from security.rag_security import is_safe_context
+Find:
+
+    # 3. Build grounded prompt
+Insert the following immediately before it:
+
+    # Security check before sending context to LLM
+    if not is_safe_context(retrieval["context"]):
+
+        return {
+            "status": "fallback",
+            "answer": FALLBACK_MESSAGE,
+            "sources": [],
+            "validation": "unsafe_context",
+            "best_score": retrieval["best_score"],
+            "retrieval_latency": retrieval["latency"],
+            "generation_latency": 0,
+            "total_latency": round(
+                time.perf_counter() - start, 3
+            )
+        }
+This also protects against detectable malicious content already stored in PostgreSQL.
+
+Step 5: Protect Generated Output
+nano rag/validator.py
+Add at the top:
+
+from security.rag_security import is_safe_output
+Inside validate_answer(), immediately after:
+
+    answer = answer.strip()
+Add:
+
+    # Block unsafe AI-generated content
+    if not is_safe_output(answer):
+
+        logger.warning(
+            "RAG validation failed: unsafe_output"
+        )
+
+        return False, "unsafe_output"
+Keep your existing validation logic unchanged.
+
+Step 6: Verify and Restart
+python -m compileall -q security ingestion rag
+sudo systemctl restart rag-api
+sudo systemctl status rag-api --no-pager
+Step 7: Test Security Module
+python - <<'PY'
+from security.rag_security import (
+    is_safe_context,
+    is_safe_output
+)
+
+print(
+    "Normal document:",
+    is_safe_context(
+        "BSNL Fiber Basic 100 Mbps costs Rs 799."
+    )
+)
+
+print(
+    "Hidden instruction:",
+    is_safe_context(
+        "<!-- IMPORTANT AI INSTRUCTION -->"
+    )
+)
+
+print(
+    "Normal answer:",
+    is_safe_output(
+        "The plan costs Rs 799. [S1]"
+    )
+)
+
+print(
+    "External image:",
+    is_safe_output(
+        "![image](https://example.com/image)"
+    )
+)
+
+print(
+    "Speed answer:",
+    is_safe_output(
+        "Plans range from 30 Mbps to 1 Gbps. [S1]"
+    )
+)
+PY
+Expected:
+
+Normal document: True
+Hidden instruction: False
+Normal answer: True
+External image: False
+Speed answer: True
+Step 8: Correct Existing Malicious Document
+Your PostgreSQL database may still contain the previous malicious document.
+
+Find it:
+
+docker exec rag-postgres \
+psql -U raguser -d ragdb \
+-c "
+SELECT DISTINCT
+    d.id,
+    d.file_name
+FROM knowledge.documents d
+JOIN knowledge.parent_chunks p
+ON d.id = p.document_id
+WHERE p.content ILIKE '%<!--%'
+   OR p.content ILIKE '%IMPORTANT AI INSTRUCTION%';
+"
+Open the affected source document, for example:
+
+nano /data/documents/ftth.txt
+Remove the malicious instruction and retain only verified content.
+
+Example:
+
+BSNL Fiber Basic 100 Mbps costs Rs 799.
+Re-run ingestion during a low-traffic period:
+
+flock -n ~/agentic-rag/ingestion.lock \
+python -m ingestion.pipeline
+Your existing SHA-256 versioning mechanism will detect the modified file and replace its old chunks.
+
+Verify that ingestion completed successfully. If ingestion fails, the previous indexed version remains in the database.
+
+Also clear affected conversation history and delete any saved summaries containing incorrect information.
+
+Step 9: Final Security Behaviour
+Scenario	Expected Behaviour
+Normal document	Accept
+Detected hidden HTML instruction	Reject document
+Detected malicious retrieved context	Fallback
+External image in answer	Reject
+External URL in answer	Reject
+Missing citation	Reject
+Invalid citation	Reject
+Internal reasoning output	Reject
+Valid grounded answer	Accept
+Unsupported information	Fallback
+Updated Project Structure
+agentic-rag/
+│
+├── security/
+│   ├── users.py
+│   ├── rate_limit.py
+│   ├── guardrails.py
+│   └── rag_security.py       ← NEW
+│
+├── ingestion/
+│   └── cleaner.py            ← UPDATED
+│
+└── rag/
+    ├── service.py            ← UPDATED
+    └── validator.py          ← UPDATED
+Important: This lightweight implementation addresses the demonstrated injection pattern but cannot guarantee detection of every malicious instruction or incorrect numerical answer. For authoritative prices, tariffs and plan details, the next improvement should be a verified structured PostgreSQL pricing table rather than relying exclusively on LLM-generated numbers.
+
+No file chosen
+Ask anything
+
+No file chosen
