@@ -1,1 +1,134 @@
+apiVersion: apps/v1
+kind: Deployment
 
+metadata:
+  name: samimai-rag
+  namespace: samimai
+
+spec:
+  replicas: 1
+
+  strategy:
+    type: Recreate
+
+  selector:
+    matchLabels:
+      app: samimai-rag
+
+  template:
+    metadata:
+      labels:
+        app: samimai-rag
+
+    spec:
+
+      automountServiceAccountToken: false
+
+      nodeSelector:
+        node.kubernetes.io/instance-type: g5.2xlarge
+
+      securityContext:
+        fsGroup: 10001
+
+      containers:
+
+        # React + FastAPI + Agentic RAG
+        - name: rag-api
+
+          image: IMAGE_PLACEHOLDER
+
+          ports:
+            - containerPort: 8000
+
+          envFrom:
+            - secretRef:
+                name: rag-secrets
+
+          resources:
+            requests:
+              cpu: "2"
+              memory: "6Gi"
+            limits:
+              cpu: "5"
+              memory: "14Gi"
+
+          volumeMounts:
+            - name: embedding-models
+              mountPath: /app/models
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 3
+
+          livenessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 120
+            periodSeconds: 30
+
+        # GPU LLM Server
+        - name: ollama
+
+          image: ollama/ollama:latest
+
+          ports:
+            - containerPort: 11434
+
+          env:
+            - name: OLLAMA_HOST
+              value: "127.0.0.1:11434"
+
+            - name: OLLAMA_KEEP_ALIVE
+              value: "30m"
+
+            - name: OLLAMA_NUM_PARALLEL
+              value: "1"
+
+            - name: OLLAMA_MODEL
+              valueFrom:
+                secretKeyRef:
+                  name: rag-secrets
+                  key: OLLAMA_MODEL
+
+          command:
+            - /bin/sh
+            - -c
+
+          args:
+            - |
+              set -e
+              ollama serve &
+              PID=$!
+
+              until ollama list >/dev/null 2>&1; do
+                sleep 3
+              done
+
+              ollama pull "$OLLAMA_MODEL"
+
+              wait "$PID"
+
+          resources:
+            requests:
+              cpu: "1"
+              memory: "4Gi"
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "2"
+              memory: "10Gi"
+              nvidia.com/gpu: 1
+
+          volumeMounts:
+            - name: ollama-models
+              mountPath: /root/.ollama
+
+      volumes:
+        - name: ollama-models
+          emptyDir: {}
+
+        - name: embedding-models
+          emptyDir: {}
