@@ -1,3 +1,5 @@
+# llm/client.py
+
 import re
 import time
 import logging
@@ -17,12 +19,12 @@ from config.settings import (
 logger = logging.getLogger(__name__)
 
 
-def clean_response(text):
+def clean_response(text: str) -> str:
 
     if not text:
         return ""
 
-    # Remove completed thinking blocks
+    # Remove completed reasoning blocks
     text = re.sub(
         r"<think>.*?</think>",
         "",
@@ -30,7 +32,7 @@ def clean_response(text):
         flags=re.DOTALL | re.IGNORECASE
     )
 
-    # Reject incomplete thinking blocks
+    # Reject incomplete reasoning blocks
     if re.search(
         r"</?think>",
         text,
@@ -38,32 +40,39 @@ def clean_response(text):
     ):
 
         logger.warning(
-            "LLM returned incomplete reasoning block"
+            "Incomplete reasoning block detected"
         )
 
         return ""
 
     # Remove unnecessary answer prefixes
     text = re.sub(
-        r"^\s*(final answer|answer)\s*:\s*",
+        r"^\s*(final answer|answer|response)\s*:\s*",
         "",
         text,
         flags=re.IGNORECASE
     )
 
+    # Remove excessive blank lines
+    text = re.sub(r"\n{3,}", "\n\n", text)
+
     return text.strip()
 
 
 def generate_response(
-    user_prompt,
-    system_prompt="You are a helpful assistant.",
-    temperature=OLLAMA_TEMPERATURE,
-    max_tokens=OLLAMA_MAX_TOKENS
-):
+    user_prompt: str,
+    system_prompt: str = "You are a helpful assistant.",
+    temperature: float = OLLAMA_TEMPERATURE,
+    max_tokens: int = OLLAMA_MAX_TOKENS
+) -> str:
 
-    start = time.perf_counter()
+    if not user_prompt or not user_prompt.strip():
+        return ""
+
+    start_time = time.perf_counter()
 
     payload = {
+
         "model": OLLAMA_MODEL,
 
         "messages": [
@@ -84,75 +93,121 @@ def generate_response(
         "keep_alive": "30m",
 
         "options": {
+
             "temperature": temperature,
+
             "num_predict": max_tokens,
+
             "num_ctx": OLLAMA_CONTEXT_SIZE,
+
             "num_thread": OLLAMA_NUM_THREADS,
+
             "repeat_penalty": 1.1,
-            "top_p": 0.9
+
+            "top_p": 0.9,
+
+            "top_k": 40
         }
     }
 
     try:
 
         response = requests.post(
-            f"{OLLAMA_BASE_URL}/api/chat",
+            f"{OLLAMA_BASE_URL.rstrip('/')}/api/chat",
             json=payload,
             timeout=(5, 300)
         )
 
         response.raise_for_status()
 
-<<<<<<< HEAD
-    if result.get("done_reason") == "length":
-        return ""
-
-    return result["message"]["content"].strip()
-=======
         result = response.json()
 
-        message = result.get("message", {})
+        if result.get("error"):
 
-        content = message.get("content", "")
+            logger.error(
+                "Ollama returned an inference error"
+            )
+
+            raise RuntimeError(
+                "Language model inference failed"
+            )
+
+        message = result.get("message") or {}
+
+        content = message.get("content") or ""
 
         done_reason = result.get(
-            "done_reason", "unknown"
+            "done_reason",
+            "unknown"
         )
 
         generated_tokens = result.get(
-            "eval_count", 0
+            "eval_count",
+            0
         )
 
         prompt_tokens = result.get(
-            "prompt_eval_count", 0
+            "prompt_eval_count",
+            0
         )
 
-        elapsed = time.perf_counter() - start
+        generation_duration = (
+            result.get("eval_duration", 0) / 1e9
+        )
 
-        logger.warning(
+        prompt_duration = (
+            result.get("prompt_eval_duration", 0) / 1e9
+        )
+
+        tokens_per_second = (
+            generated_tokens / generation_duration
+            if generation_duration > 0
+            else 0
+        )
+
+        elapsed = time.perf_counter() - start_time
+
+        logger.info(
             "LLM generation | model=%s | "
-            "prompt_tokens=%s | generated_tokens=%s | "
-            "reason=%s | latency=%.2fs",
+            "prompt_tokens=%d | "
+            "generated_tokens=%d | "
+            "tokens_per_second=%.2f | "
+            "prompt_duration=%.2fs | "
+            "generation_duration=%.2fs | "
+            "total_latency=%.2fs | "
+            "done_reason=%s",
             OLLAMA_MODEL,
             prompt_tokens,
             generated_tokens,
-            done_reason,
-            elapsed
+            tokens_per_second,
+            prompt_duration,
+            generation_duration,
+            elapsed,
+            done_reason
         )
 
-        # Prevent incomplete responses
+        # Reject incomplete generation
         if done_reason == "length":
 
             logger.warning(
-                "LLM output truncated at %s tokens",
+                "LLM response truncated at %d tokens",
                 generated_tokens
             )
 
             return ""
 
-        cleaned = clean_response(content)
+        if not result.get("done", False):
 
-        if not cleaned:
+            logger.warning(
+                "LLM generation did not complete"
+            )
+
+            return ""
+
+        # Clean final response
+        cleaned_response = clean_response(content)
+
+        if not cleaned_response:
 
             logger.warning(
                 "LLM returned empty final response"
@@ -160,64 +215,160 @@ def generate_response(
 
             return ""
 
-        return cleaned
+        return cleaned_response
 
-    except requests.exceptions.Timeout:
+    except requests.exceptions.Timeout as exc:
 
-        logger.error("Ollama inference timeout")
+        logger.error(
+            "Ollama inference timeout"
+        )
 
         raise RuntimeError(
             "Language model request timed out"
+        ) from exc
+
+    except requests.exceptions.ConnectionError as exc:
+
+        logger.error(
+            "Ollama connection failed"
         )
-
-    except requests.exceptions.ConnectionError:
-
-        logger.error("Ollama connection failed")
 
         raise RuntimeError(
             "Language model service unavailable"
-        )
+        ) from exc
 
-    except requests.exceptions.HTTPError:
+    except requests.exceptions.HTTPError as exc:
 
         logger.error(
             "Ollama HTTP error: %s",
-            response.status_code
+            exc.response.status_code
+            if exc.response is not None
+            else "unknown"
         )
 
         raise RuntimeError(
             "Language model inference failed"
+        ) from exc
+
+    except requests.exceptions.JSONDecodeError as exc:
+
+        logger.error(
+            "Invalid JSON response from Ollama"
         )
->>>>>>> b61248f (Update agentic-rag changes from EC2)
+
+        raise RuntimeError(
+            "Invalid language model response"
+        ) from exc
+
+    except requests.exceptions.RequestException as exc:
+
+        logger.error(
+            "Ollama request failed: %s",
+            type(exc).__name__
+        )
+
+        raise RuntimeError(
+            "Language model request failed"
+        ) from exc
+
+
+def check_ollama_health() -> bool:
+
+    try:
+
+        response = requests.get(
+            f"{OLLAMA_BASE_URL.rstrip('/')}/api/tags",
+            timeout=(3, 10)
+        )
+
+        response.raise_for_status()
+
+        models = response.json().get("models", [])
+
+        return any(
+            model.get("name") == OLLAMA_MODEL
+            or model.get("model") == OLLAMA_MODEL
+            for model in models
+        )
+
+    except requests.exceptions.RequestException:
+
+        logger.error(
+            "Ollama health check failed"
+        )
+
+        return False
 
 
 if __name__ == "__main__":
 
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(message)s"
+    )
+
+    print("=" * 60)
+    print("SamimAI - Local LLM Client")
+    print("Model:", OLLAMA_MODEL)
+    print("Server:", OLLAMA_BASE_URL)
+    print("Context Window:", OLLAMA_CONTEXT_SIZE)
+    print("Maximum Tokens:", OLLAMA_MAX_TOKENS)
+    print("CPU Threads:", OLLAMA_NUM_THREADS)
+    print("Thinking Mode: Disabled")
+    print("=" * 60)
+
+    if not check_ollama_health():
+
+        print("Ollama service or configured model unavailable.")
+
+        raise SystemExit(1)
+
+    print("\nOllama connected successfully.")
+    print("Type 'exit' to quit.")
+
     while True:
 
-        query = input("\nUser: ").strip()
+        try:
 
-        if query.lower() == "exit":
+            query = input("\nUser: ").strip()
+
+            if query.lower() in {"exit", "quit"}:
+                break
+
+            if not query:
+                continue
+
+            start = time.perf_counter()
+
+            answer = generate_response(
+                user_prompt=query,
+                system_prompt=(
+                    "You are a BSNL FTTH customer support "
+                    "assistant. Give concise, direct answers. "
+                    "Do not output internal reasoning or analysis. "
+                    "Never invent prices, plans or technical facts. "
+                    "If information is unavailable, say so."
+                )
+            )
+
+            elapsed = time.perf_counter() - start
+
+            print(
+                "\nAssistant:",
+                answer or "No complete response generated."
+            )
+
+            print(
+                "Latency:",
+                round(elapsed, 2),
+                "seconds"
+            )
+
+        except KeyboardInterrupt:
+
+            print("\nExiting...")
             break
 
-        if not query:
-            continue
+        except RuntimeError as error:
 
-        start = time.perf_counter()
-
-        answer = generate_response(
-            user_prompt=query,
-            system_prompt=(
-                "You are an FTTH support assistant. "
-                "Give only a short direct answer. "
-                "Do not explain your reasoning."
-            )
-        )
-
-        print("\nAssistant:", answer)
-
-        print(
-            "Latency:",
-            round(time.perf_counter() - start, 2),
-            "seconds"
-        )
+            print("\nError:", error)
