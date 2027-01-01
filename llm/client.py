@@ -53,6 +53,8 @@ def generate_response(
     if result.get("done_reason") == "length":
         return ""
 
+    return result["message"]["content"].strip()
+
 
 if __name__ == "__main__":
 
