@@ -1,4 +1,3 @@
-# Save as: .github/workflows/deploy.yml
 name: SamimAI Agentic RAG CI/CD
 
 on:
@@ -22,6 +21,9 @@ env:
   NODE_VERSION: "22"
 
 jobs:
+  # ==========================================
+  # STAGE 1: BACKEND CI
+  # ==========================================
   backend-ci:
     name: Backend Validation
     runs-on: ubuntu-latest
@@ -77,6 +79,9 @@ jobs:
           print("Security validation passed")
           PY
 
+  # ==========================================
+  # STAGE 2: FRONTEND CI
+  # ==========================================
   frontend-ci:
     name: React Frontend Build
     runs-on: ubuntu-latest
@@ -115,6 +120,9 @@ jobs:
           path: frontend/dist/
           retention-days: 7
 
+  # ==========================================
+  # STAGE 3: AWS EC2 PRODUCTION DEPLOYMENT
+  # ==========================================
   deploy:
     name: Deploy to AWS EC2
     needs:
@@ -125,7 +133,6 @@ jobs:
     environment: production
     permissions:
       contents: read
-      id-token: write
     timeout-minutes: 30
     env:
       AWS_REGION: us-east-1
@@ -141,9 +148,237 @@ jobs:
           name: samimai-frontend
           path: frontend/dist/
 
-      - name: Authenticate AWS using OIDC
+      - name: Authenticate AWS using Access Keys
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
-          audience: sts.amazonaws.com
+
+      - name: Create deployment package
+        run: |
+          tar -czf /tmp/samimai-release.tar.gz \
+            --exclude='__pycache__' \
+            --exclude='*.pyc' \
+            --exclude='*.bak' \
+            --exclude='*.log' \
+            --exclude='.env' \
+            api \
+            agent \
+            config \
+            ingestion \
+            retrieval \
+            rag \
+            llm \
+            memory \
+            security \
+            monitoring \
+            frontend/dist \
+            requirements.txt
+
+          sha256sum /tmp/samimai-release.tar.gz
+
+      - name: Upload release to private S3 bucket
+        run: |
+          aws s3 cp \
+            /tmp/samimai-release.tar.gz \
+            "s3://${DEPLOY_BUCKET}/releases/${GITHUB_SHA}.tar.gz" \
+            --sse AES256 \
+            --only-show-errors
+
+      - name: Deploy through AWS Systems Manager
+        id: deploy
+        run: |
+          set -euo pipefail
+
+          CHECKSUM=$(sha256sum /tmp/samimai-release.tar.gz | awk '{print $1}')
+
+          cat > /tmp/deploy.sh <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -Eeuo pipefail
+
+          APP="/home/ubuntu/agentic-rag"
+          WEB="/var/www/samimai-chat"
+          RELEASE="/opt/samimai-releases/$RELEASE_ID"
+          BACKUP="/opt/samimai-backups/$RELEASE_ID"
+
+          MODULES=(
+            api agent config ingestion retrieval
+            rag llm memory security monitoring
+          )
+
+          mkdir -p "$RELEASE" "$BACKUP/backend" "$BACKUP/frontend"
+
+          echo "Downloading deployment package"
+          aws s3 cp \
+            "s3://$DEPLOY_BUCKET/releases/$RELEASE_ID.tar.gz" \
+            "$RELEASE/release.tar.gz" \
+            --only-show-errors
+
+          echo "$CHECKSUM  $RELEASE/release.tar.gz" | sha256sum -c -
+          tar -xzf "$RELEASE/release.tar.gz" -C "$RELEASE"
+
+          echo "Checking existing application"
+          test -f "$APP/.env"
+          test -x "$APP/.venv/bin/python"
+          test -f "$RELEASE/api/main.py"
+          test -s "$RELEASE/frontend/dist/index.html"
+          nginx -t
+
+          echo "Backing up current application"
+          for MODULE in "${MODULES[@]}"; do
+            if [ -d "$APP/$MODULE" ]; then
+              cp -a "$APP/$MODULE" "$BACKUP/backend/"
+            fi
+          done
+          cp -a "$APP/requirements.txt" "$BACKUP/backend/"
+          cp -a "$WEB/." "$BACKUP/frontend/"
+
+          echo "Checking Python dependencies"
+          if ! cmp -s "$APP/requirements.txt" "$RELEASE/requirements.txt"; then
+            runuser -u ubuntu -- "$APP/.venv/bin/python" -m pip install -r "$RELEASE/requirements.txt"
+            runuser -u ubuntu -- "$APP/.venv/bin/python" -m pip check
+          fi
+
+          echo "Installing backend application"
+          for MODULE in "${MODULES[@]}"; do
+            mkdir -p "$APP/$MODULE"
+            rsync -a --delete --chown=ubuntu:ubuntu "$RELEASE/$MODULE/" "$APP/$MODULE/"
+          done
+          install -o ubuntu -g ubuntu -m 0644 "$RELEASE/requirements.txt" "$APP/requirements.txt"
+
+          echo "Installing frontend"
+          rsync -a --delete --chown=root:root --chmod=D755,F644 "$RELEASE/frontend/dist/" "$WEB/"
+
+          echo "Validating Python application"
+          runuser -u ubuntu -- "$APP/.venv/bin/python" -m compileall -q "$APP/api"
+
+          echo "Restarting FastAPI"
+          systemctl restart rag-api
+          nginx -t
+          systemctl reload nginx
+
+          echo "Performing health check"
+          HEALTHY=false
+          for ATTEMPT in $(seq 1 30); do
+            if curl -fsS --max-time 10 --unix-socket /run/rag-api/uvicorn.sock http://localhost/health > /dev/null; then
+              HEALTHY=true
+              break
+            fi
+            sleep 5
+          done
+
+          if [ "$HEALTHY" != "true" ]; then
+            echo "Health check failed"
+            journalctl -u rag-api -n 30 --no-pager
+            exit 1
+          fi
+
+          echo "Deployment successful"
+          printf '%s\n' "$RELEASE_ID" > /opt/samimai-current-release
+          SCRIPT
+
+          COMMAND=$(printf \
+            'export RELEASE_ID=%q DEPLOY_BUCKET=%q CHECKSUM=%q\n%s' \
+            "$GITHUB_SHA" \
+            "$DEPLOY_BUCKET" \
+            "$CHECKSUM" \
+            "$(cat /tmp/deploy.sh)")
+
+          ENCODED=$(printf '%s' "$COMMAND" | base64 -w 0)
+
+          PARAMETERS=$(jq -n \
+            --arg command "echo '$ENCODED' | base64 -d | bash" \
+            '{commands: [$command], executionTimeout: ["1200"]}')
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "SamimAI deployment ${GITHUB_SHA}" \
+            --parameters "$PARAMETERS" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+          echo "SSM Command ID: $COMMAND_ID"
+
+      - name: Wait for deployment
+        run: |
+          COMMAND_ID="${{ steps.deploy.outputs.command_id }}"
+
+          for ATTEMPT in $(seq 1 150); do
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$INSTANCE_ID" \
+              --query "Status" \
+              --output text 2>/dev/null || echo "Pending")
+
+            echo "Deployment status: $STATUS"
+
+            case "$STATUS" in
+              Success)
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$INSTANCE_ID" \
+                  --query "StandardOutputContent" \
+                  --output text
+                exit 0
+                ;;
+              Failed|Cancelled|TimedOut|Cancelling)
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$INSTANCE_ID" \
+                  --query "[StandardOutputContent,StandardErrorContent]" \
+                  --output text
+                exit 1
+                ;;
+            esac
+
+            sleep 8
+          done
+
+          echo "Deployment timed out"
+          exit 1
+
+  # ==========================================
+  # STAGE 4: PRODUCTION SMOKE TEST
+  # ==========================================
+  smoke-test:
+    name: Production Verification
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify API domain
+        run: |
+          curl -fsS --retry 3 --max-time 20 https://api.samimai.in/
+
+      - name: Verify chatbot frontend
+        run: |
+          curl -fsS --retry 3 --max-time 20 https://chat.samimai.in/ | grep -q 'id="root"'
+
+      - name: Verify JavaScript bundle
+        run: |
+          curl -fsS --max-time 20 https://chat.samimai.in/app.js -o /dev/null
+
+      - name: Verify authentication protection
+        run: |
+          STATUS=$(curl -sS -o /dev/null -w "%{http_code}" https://api.samimai.in/api/v1/auth/me)
+          test "$STATUS" = "401"
+
+      - name: Verify private endpoints
+        run: |
+          for ENDPOINT in metrics docs openapi.json health; do
+            STATUS=$(curl -sS -o /dev/null -w "%{http_code}" "https://api.samimai.in/$ENDPOINT")
+            test "$STATUS" = "404"
+          done
+
+      - name: Deployment summary
+        run: |
+          echo "## SamimAI Production Deployment" >> "$GITHUB_STEP_SUMMARY"
+          echo "✅ Backend CI passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "✅ Frontend build passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "✅ AWS EC2 deployment completed" >> "$GITHUB_STEP_SUMMARY"
+          echo "✅ Production smoke tests passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Frontend: https://chat.samimai.in" >> "$GITHUB_STEP_SUMMARY"
+          echo "Backend: https://api.samimai.in" >> "$GITHUB_STEP_SUMMARY"
