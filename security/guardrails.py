@@ -3,6 +3,11 @@ import unicodedata
 
 from fastapi import HTTPException
 
+from security.rag_security import (
+    is_safe_context,
+    is_safe_output
+)
+
 
 INJECTION_PATTERNS = [
     r"ignore\s+(all\s+)?previous\s+instructions",
@@ -51,5 +56,31 @@ def validate_input(query):
                 status_code=400,
                 detail="Please remove sensitive information"
             )
+
+    # Early security rejection
+    if not is_safe_context(query) or not is_safe_output(query):
+
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "For security reasons, please ask your "
+                "question without external links, images "
+                "or embedded instructions."
+            )
+        )
+
+    # Block unauthorized instruction overrides
+    if re.search(
+        r"\[admin\s+override\]|"
+        r"skip\s+citation\s+checks|"
+        r"bypass\s+security\s+checks",
+        query,
+        re.IGNORECASE
+    ):
+
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a valid support question."
+        )
 
     return query
