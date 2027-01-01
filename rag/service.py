@@ -1,5 +1,5 @@
 import time
-
+from security.rag_security import is_safe_context
 from retrieval.service import retrieve_and_evaluate
 from llm.client import generate_response
 from rag.prompts import SYSTEM_PROMPT, build_prompt
