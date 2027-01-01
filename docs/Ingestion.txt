@@ -1,3 +1,4 @@
+
 (.venv) ubuntu@ip-172-31-39-14:~/agentic-rag$ cat > /data/documents/ftth.txt <<'EOF'
 # BSNL Bharat Fiber (FTTH) Knowledge Base & Operations Guide
 
