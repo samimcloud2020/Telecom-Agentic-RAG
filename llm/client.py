@@ -50,7 +50,8 @@ def generate_response(
 
     result = response.json()
 
-    return result["message"]["content"].strip()
+    if result.get("done_reason") == "length":
+        return ""
 
 
 if __name__ == "__main__":
