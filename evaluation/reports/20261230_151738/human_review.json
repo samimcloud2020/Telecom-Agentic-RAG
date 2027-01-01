@@ -1,0 +1,17 @@
+{
+  "Q001": {
+    "correct": 0
+  },
+  "Q002": {
+    "correct": 0
+  },
+  "Q003": {
+    "correct": 0
+  },
+  "Q004": {
+    "correct": 0,
+    "faithful": 1,
+    "citation_correct": 1,
+    "hallucination": 1
+  }
+}

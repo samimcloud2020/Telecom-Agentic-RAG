@@ -1,0 +1,225 @@
+*************************************************
+#Login EC2.
+************************************************
+mkdir -p ~/.ssh
+cp ./rag-key.pem ~/.ssh/rag-key.pem
+chmod 400 ~/.ssh/rag-key.pem
+
+ssh -i ~/.ssh/rag-key.pem -o IdentitiesOnly=yes ubuntu@<EC2_PUBLIC_IP> #use Elastic IP
+************************************************
+#Confirm your Security Group 
+***********************************************
+only allows TCP 22 from your IP, and keep 5432, 8000, and 8001 closed to the public.
+
+*******************************************
+#Instance Type.
+*******************************************
+4 vCPUs and 16 GiB RAM. Because m6i.xlarge.
+
+#Verify CPU Resources.
+
+lscpu | head -n 15
+free -h
+*******************************************
+#Install System & Docker Dependencies
+******************************************
+sudo apt update -y
+
+sudo apt install -y \
+  python3-pip \
+  python3-venv \
+  git \
+  curl \
+  docker.io \
+  libgl1 \
+  libglib2.0-0 \
+  tesseract-ocr
+
+sudo systemctl enable --now docker
+sudo usermod -aG docker ubuntu
+newgrp docker
+***********************************************
+#Mount the EBS Data Volume (/data)
+Inspect devices first so you never format the root disk:
+***********************************************
+lsblk -f
+
+(If your unformatted data volume is /dev/nvme1n1:)
+
+# Only run mkfs if the volume is genuinely empty/unformatted
+sudo mkfs.ext4 /dev/nvme1n1
+
+sudo mkdir -p /data
+sudo mount /dev/nvme1n1 /data
+sudo chown ubuntu:ubuntu /data
+
+UUID=$(sudo blkid -s UUID -o value /dev/nvme1n1)
+echo "UUID=$UUID /data ext4 defaults,nofail 0 2" | sudo tee -a /etc/fstab
+sudo mount -a
+
+mkdir -p /data/{documents,processed,models,postgres,backups,logs}
+******************************************************
+#Start PostgreSQL + pgvector and Build the CPU .venv
+# Database
+******************************************************
+docker pull pgvector/pgvector:pg16
+export POSTGRES_PASSWORD=$(openssl rand -hex 24)
+echo "POSTGRES_PASSWORD=$POSTGRES_PASSWORD" > ~/.rag-db.env
+chmod 600 ~/.rag-db.env
+
+docker run -d \
+  --name rag-postgres \
+  --restart unless-stopped \
+  --env-file ~/.rag-db.env \
+  -e POSTGRES_USER=raguser \
+  -e POSTGRES_DB=ragdb \
+  -p 127.0.0.1:5432:5432 \
+  -v /data/postgres:/var/lib/postgresql/data \
+  pgvector/pgvector:pg16
+
+docker exec rag-postgres psql -U raguser -d ragdb \
+  -c "CREATE EXTENSION IF NOT EXISTS vector;"
+*******************************************************
+# Python environment (CPU PyTorch—no cu126 wheel)
+******************************************************
+mkdir -p ~/agentic-rag/ingestion ~/agentic-rag/database ~/agentic-rag/config
+cd ~/agentic-rag
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install \
+  docling \
+  sentence-transformers \
+  langchain-text-splitters \
+  "psycopg[binary]" \
+  pgvector \
+  python-dotenv \
+  tqdm
+********************************************
+# Verify BGE-M3 on CPU (1024 dims)
+********************************************
+export HF_HOME=/data/models
+echo 'export HF_HOME=/data/models' >> ~/.bashrc
+
+python - <<'PY'
+import torch
+from sentence_transformers import SentenceTransformer
+
+print("CUDA available:", torch.cuda.is_available()) # If GPU Instance Used.
+model = SentenceTransformer(
+    "BAAI/bge-m3",
+    device="cpu",
+    model_kwargs={"torch_dtype": torch.float32},
+)
+vec = model.encode("BSNL FTTH broadband plans", normalize_embeddings=True)
+print("Embedding dimensions:", len(vec))
+PY
+
+touch ingestion/{parser,cleaner,chunker,embedding,database,pipeline}.py \
+      database/schema.sql config/settings.py
+pip freeze > requirements.txt
+*************************************************
+PostgreSQL + pgvector 
+*************************************************
+gives you a single relational database that 
+stores your structured records, full-text search indexes, and 
+vector embeddings together—with ACID transactions, joins, and 
+role-based access control—instead of splitting data across a 
+separate vector DB.
+*****************************************************
+HNSW (Hierarchical Navigable Small World) index 
+*****************************************************
+is a graph-based approximate nearest-neighbor (ANN) index used by 
+pgvector so similarity queries don't have to scan every embedding row. 
+Instead of brute-force distance checks, it builds multi-layer proximity 
+graphs—sparse "expressway" layers at the top and denser local layers 
+at the bottom—so a query jumps straight into the right neighborhood 
+before refining candidates.
+************************************************************
+Alternative Instances
+************************************************************
+Instance	GPU	VRAM	RAM	Usage
+m6i.xlarge	CPU only	—	16 GiB	Low-cost ingestion
+g4dn.xlarge	NVIDIA T4	16 GB	16 GiB	Budget GPU ingestion
+g5.xlarge	A10G	24 GB	16 GiB	Recommended starting point
+g5.2xlarge	A10G	24 GB	32 GiB	Larger ingestion workloads
+g6.xlarge	NVIDIA L4	24 GB	16 GiB	Alternative GPU instance
+*************************************************************
+EBS Storage Configuration
+************************************************************
+Storage	Size	Type
+Root volume /	50 GB	gp3
+Data volume /data	100 GB	gp3
+Total	150 GB	gp3
+Enable EBS encryption and disable delete-on-termination for the data volume.
+
+/data/
+├── documents/
+├── processed/
+├── models/
+├── postgres/
+├── backups/
+└── logs/
+Use S3 for durable document storage and backups when moving into production.
+*******************************************************************
+Security Group
+******************************************************************
+Port	Service	Source
+22	SSH	Your IP only
+443	HTTPS	Later
+5432	PostgreSQL	Do not expose publicly
+8000	FastAPI	Do not expose publicly
+8001	vLLM	Do not expose publicly  #if vLLM use
+For ingestion, only SSH is required. Alternatively, use AWS Systems Manager Session Manager.
+********************************************************************
+Project Structure
+********************************************************************
+agentic-rag/
+├── .venv/
+├── .env
+├── requirements.txt
+│
+├── ingestion/
+│   ├── parser.py          # Docling
+│   ├── cleaner.py         # Cleaning and deduplication
+│   ├── chunker.py         # Parent-child chunking
+│   ├── embedding.py       # BGE-M3
+│   ├── database.py        # PostgreSQL operations
+│   └── pipeline.py        # Main ingestion workflow
+│
+├── database/
+│   └── schema.sql
+│
+└── config/
+    └── settings.py
+
+mkdir -p ingestion database config
+
+touch ingestion/{parser,cleaner,chunker,embedding,database,pipeline}.py
+
+touch database/schema.sql config/settings.py
+
+pip freeze > requirements.txt
+
+***************************************************************
+Ingestion Configuration
+*************************************************************
+Parameter	Initial Value
+Parser----	Docling
+Embedding-----	BAAI/bge-m3
+Dimensions----	1024
+Precision----	FP16
+Parent chunk----	1,000 tokens
+Child chunk---	250 tokens
+Overlap----	40 tokens
+Embedding batch size----	16
+Similarity----	Cosine
+Vector index---	HNSW
+Keyword index	PostgreSQL---- GIN
+Deduplication----	SHA-256 file checksum
+Scheduling---	Cron
+Ingestion workers----	1 initially
+************************************************************
+

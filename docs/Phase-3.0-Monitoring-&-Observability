@@ -1,0 +1,715 @@
+*************************************************************
+Phase-3.0-Monitoring-&-Observability
+Now we will implement lightweight production monitoring for 
+your Agentic RAG application running on AWS m6i.xlarge.
+********************************************************
+We will use:
+
+Prometheus — Metrics collection.
+Grafana — Monitoring dashboards.
+Python Prometheus Client — Custom RAG metrics.
+Node Exporter — EC2 infrastructure metrics.
+
+#We will defer Langfuse for now because your existing 16 GB RAM instance 
+#is already running three AI models.
+*********************************************************
+1. Architecture
+*********************************************************
+                  api.samimai.in
+                         │
+                       NGINX
+                         │
+                    Unix Socket
+                         │
+                      FastAPI
+                         │
+              ┌──────────┴──────────┐
+              │                     │
+       Application Metrics     RAG Metrics
+              │                     │
+              └──────────┬──────────┘
+                         │
+                     /metrics
+                         │
+                         ▼
+                  ┌─────────────┐
+                  │ Prometheus  │◄── Node Exporter
+                  │   :9090     │    CPU/RAM/Disk
+                  └──────┬──────┘
+                         │
+                         ▼
+                  ┌─────────────┐
+                  │   Grafana   │
+                  │   :3000     │
+                  └─────────────┘
+-----------------------------
+2. What We Will Monitor
+------------------------------
+Category	Metrics
+Infrastructure	CPU, RAM, disk, network
+FastAPI	Request count, latency, errors
+RAG	Total queries, successful responses
+Retrieval	Accepted responses, fallbacks
+Agent	Query rewrite retries
+Memory	Long-term memory usage
+Authentication	HTTP 401 responses
+Rate limiting	HTTP 429 responses
+Inference	Busy responses, end-to-end latency
+Availability	Application metrics endpoint availability
+*******************************************
+Step 1: Check Available Resources
+*******************************************
+free -h
+
+df -h /data
+
+docker stats --no-stream
+
+#Check while your RAG models are loaded. 
+#Prefer at least 2 GB available RAM before adding monitoring services.
+***********************************************
+Step 2: Install Python Monitoring Library
+***********************************************
+cd ~/agentic-rag
+
+source .venv/bin/activate
+
+pip install prometheus-client
+Create directories:
+
+mkdir -p monitoring
+
+touch monitoring/__init__.py
+
+mkdir -p monitoring/prometheus
+**************************************************
+Step 3: Create Application Metrics
+**************************************************
+cat > monitoring/metrics.py <<'EOF'
+import time
+
+from fastapi import Request
+from fastapi.responses import Response
+
+from prometheus_client import (
+    Counter,
+    Histogram,
+    Gauge,
+    generate_latest,
+    CONTENT_TYPE_LATEST
+)
+
+
+HTTP_REQUESTS = Counter(
+    "rag_http_requests",
+    "Total HTTP requests",
+    ["method", "endpoint", "status"]
+)
+
+
+HTTP_LATENCY = Histogram(
+    "rag_http_request_duration_seconds",
+    "HTTP request latency",
+    ["endpoint"],
+    buckets=(
+        0.1, 0.5, 1, 2, 5,
+        10, 20, 30, 60,
+        120, 300, 600
+    )
+)
+
+
+ACTIVE_REQUESTS = Gauge(
+    "rag_active_requests",
+    "Currently active requests"
+)
+
+
+RAG_QUERIES = Counter(
+    "rag_queries",
+    "Total RAG chat requests",
+    ["status"]
+)
+
+
+RAG_LATENCY = Histogram(
+    "rag_pipeline_duration_seconds",
+    "End-to-end RAG pipeline latency",
+    buckets=(
+        1, 2, 5, 10, 20,
+        30, 60, 120, 300, 600
+    )
+)
+
+
+RAG_RETRIES = Counter(
+    "rag_query_rewrites",
+    "Total query rewriting retries"
+)
+
+
+MEMORY_USAGE = Counter(
+    "rag_long_term_memory_usage",
+    "Long-term memory recalls used"
+)
+
+
+def record_rag_metrics(result, duration):
+
+    RAG_QUERIES.labels(
+        status=result.get("status", "unknown")
+    ).inc()
+
+    RAG_LATENCY.observe(duration)
+
+    RAG_RETRIES.inc(
+        result.get("retry_count", 0)
+    )
+
+    if result.get("long_term_memory_used", False):
+        MEMORY_USAGE.inc()
+
+
+def setup_monitoring(app):
+
+    @app.middleware("http")
+    async def monitor_requests(
+        request: Request,
+        call_next
+    ):
+
+        if request.url.path == "/metrics":
+            return await call_next(request)
+
+        start = time.perf_counter()
+
+        ACTIVE_REQUESTS.inc()
+
+        status = 500
+
+        try:
+
+            response = await call_next(request)
+
+            status = response.status_code
+
+            return response
+
+        finally:
+
+            route = request.scope.get("route")
+
+            endpoint = getattr(
+                route,
+                "path",
+                "unmatched"
+            )
+
+            HTTP_REQUESTS.labels(
+                method=request.method,
+                endpoint=endpoint,
+                status=str(status)
+            ).inc()
+
+            HTTP_LATENCY.labels(
+                endpoint=endpoint
+            ).observe(
+                time.perf_counter() - start
+            )
+
+            ACTIVE_REQUESTS.dec()
+
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics():
+
+        return Response(
+            content=generate_latest(),
+            media_type=CONTENT_TYPE_LATEST
+        )
+EOF
+
+#No customer questions, passwords, JWT tokens or session IDs 
+#are stored as metric labels.
+************************************************************
+Step 4: Integrate Monitoring With FastAPI
+***********************************************************
+#Backup existing files:
+
+cp api/main.py api/main.py.monitoring.bak
+
+cp api/routes.py api/routes.py.monitoring.bak
+
+#Register monitoring:
+
+cat >> api/main.py <<'EOF'
+
+from monitoring.metrics import setup_monitoring
+
+setup_monitoring(app)
+EOF
+
+#Integrate custom RAG metrics:
+
+sed -i '1i from monitoring.metrics import record_rag_metrics' api/routes.py
+
+#Automatically insert the metrics recording after agent execution:
+
+python - <<'PY'
+from pathlib import Path
+import ast
+
+path = Path("api/routes.py")
+
+source = path.read_text()
+
+if "record_rag_metrics(result," in source:
+    print("Already integrated")
+    raise SystemExit()
+
+tree = ast.parse(source)
+
+lines = source.splitlines(keepends=True)
+
+for node in ast.walk(tree):
+
+    if (
+        isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "run_dual_memory_agent"
+    ):
+
+        indent = " " * node.col_offset
+
+        lines.insert(
+            node.end_lineno,
+            "\n" + indent +
+            "record_rag_metrics(result, time.perf_counter() - start)\n"
+        )
+
+        path.write_text("".join(lines))
+
+        print("RAG monitoring integrated")
+        break
+
+else:
+    raise SystemExit("Agent call not found")
+PY
+
+#Verify:
+
+grep -n "record_rag_metrics" api/routes.py
+#Restart:
+
+python -m compileall -q api monitoring
+
+sudo systemctl restart rag-api
+sleep 10
+
+#Test metrics through your existing Unix socket:
+
+curl -s \
+--unix-socket /run/rag-api/uvicorn.sock \
+http://localhost/metrics | head -30
+
+#Expected:
+
+# HELP python_gc_objects_collected_total
+# TYPE python_gc_objects_collected_total counter
+
+# HELP rag_http_requests_total
+# TYPE rag_http_requests_total counter
+
+# HELP rag_active_requests
+# TYPE rag_active_requests gauge
+*******************************************************
+Step 5: Configure Private NGINX Metrics Endpoint
+*******************************************************
+#Prometheus needs to collect metrics from FastAPI.
+
+#We will create a localhost-only monitoring endpoint. 
+#Your existing FastAPI Unix socket architecture remains unchanged.
+
+Prometheus → NGINX :9101 → Unix Socket → FastAPI
+
+sudo tee /etc/nginx/sites-available/rag-metrics > /dev/null <<'EOF'
+server {
+
+    listen 127.0.0.1:9101;
+
+    server_name localhost;
+
+    access_log off;
+
+    location = /metrics {
+
+        proxy_pass http://unix:/run/rag-api/uvicorn.sock:;
+
+        proxy_set_header Host localhost;
+
+        proxy_connect_timeout 5s;
+
+        proxy_read_timeout 10s;
+    }
+
+    location / {
+        return 404;
+    }
+}
+EOF
+
+Enable:
+
+sudo ln -sfn \
+/etc/nginx/sites-available/rag-metrics \
+/etc/nginx/sites-enabled/rag-metrics
+sudo nginx -t
+
+sudo systemctl reload nginx
+
+Verify:
+
+curl -s http://127.0.0.1:9101/metrics \
+| grep rag_
+
+Confirm the public endpoint remains blocked:
+
+curl -s -o /dev/null -w "%{http_code}\n" \
+https://api.samimai.in/metrics
+
+Expected:
+
+404
+*************************************************************
+Step 6: Install Node Exporter
+Node Exporter monitors EC2 CPU, RAM, disk and network utilization.
+******************************************************************
+
+docker run -d \
+  --name rag-node-exporter \
+  --restart unless-stopped \
+  --network host \
+  --pid host \
+  --memory=128m \
+  -v /:/host:ro,rslave \
+  prom/node-exporter:v1.9.1 \
+  --path.rootfs=/host \
+  --web.listen-address=127.0.0.1:9100
+
+Verify:
+
+curl -s http://127.0.0.1:9100/metrics \
+| grep node_memory_MemAvailable_bytes
+************************************************************
+Step 7: Configure Prometheus
+************************************************************
+cat > monitoring/prometheus/prometheus.yml <<'EOF'
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+
+scrape_configs:
+
+  - job_name: "prometheus"
+    static_configs:
+      - targets:
+          - "127.0.0.1:9090"
+
+  - job_name: "rag-api"
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - "127.0.0.1:9101"
+
+  - job_name: "ec2-node"
+    static_configs:
+      - targets:
+          - "127.0.0.1:9100"
+EOF
+
+#Create persistent storage:
+
+docker volume create rag-prometheus-data
+
+#Deploy:
+
+docker run -d \
+  --name rag-prometheus \
+  --restart unless-stopped \
+  --network host \
+  --memory=512m \
+  -v "$PWD/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+  -v rag-prometheus-data:/prometheus \
+  prom/prometheus:v3.5.0 \
+  --config.file=/etc/prometheus/prometheus.yml \
+  --storage.tsdb.path=/prometheus \
+  --storage.tsdb.retention.time=7d \
+  --storage.tsdb.retention.size=2GB \
+  --web.listen-address=127.0.0.1:9090
+
+Verify:
+
+curl -s http://127.0.0.1:9090/-/healthy
+Expected:
+
+Prometheus Server is Healthy.
+Verify All Targets
+Wait approximately 20 seconds.
+
+curl -fsS http://127.0.0.1:9090/api/v1/targets \
+| python3 -c '
+import json, sys
+
+data = json.load(sys.stdin)
+for t in data.get("data", {}).get("activeTargets", []):
+    job = t.get("labels", {}).get("job", "<no-job>")
+    health = t.get("health", "<unknown>")
+    err = t.get("lastError", "")
+    print(f"{job} {health} {err}".rstrip())
+'
+Expected:
+
+ec2-node up
+prometheus up
+rag-api up
+*********************************************************
+Step 8: Install Grafana
+*********************************************************
+#Create persistent storage:
+
+docker volume create rag-grafana-data
+#Generate administrator password:
+
+mkdir -p ~/.rag-secrets
+
+chmod 700 ~/.rag-secrets
+openssl rand -hex 20 > ~/.rag-secrets/grafana-password
+
+chmod 444 ~/.rag-secrets/grafana-password
+
+#Deploy Grafana:
+
+docker run -d \
+  --name rag-grafana \
+  --restart unless-stopped \
+  --network host \
+  --memory=512m \
+  -v rag-grafana-data:/var/lib/grafana \
+  -v "$HOME/.rag-secrets/grafana-password:/run/secrets/grafana-password:ro" \
+  -e GF_SERVER_HTTP_ADDR=127.0.0.1 \
+  -e GF_SERVER_HTTP_PORT=3000 \
+  -e GF_SECURITY_ADMIN_USER=admin \
+  -e GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/grafana-password \
+  -e GF_USERS_ALLOW_SIGN_UP=false \
+  -e GF_AUTH_ANONYMOUS_ENABLED=false \
+  -e GF_ANALYTICS_REPORTING_ENABLED=false \
+  grafana/grafana:12.1.0
+
+Verify:
+
+curl -s http://127.0.0.1:3000/api/health
+Expected:
+
+{
+    "database": "ok",
+    "version": "12.1.0"
+}
+#The container versions above are pinned for reproducibility. 
+#Review current security patches before production rollout.
+**********************************************************
+Step 9: Access Grafana From Your Laptop
+**********************************************************
+#No additional AWS security group ports required.
+
+#Run on your local laptop:
+
+ssh -i rag-key.pem \
+-L 3000:127.0.0.1:3000 \
+-L 9090:127.0.0.1:9090 \
+ubuntu@YOUR_EC2_PUBLIC_IP
+
+#Open browser:
+
+#Application	URL
+Grafana	http://localhost:3000
+Prometheus	http://localhost:9090
+Prometheus Targets	http://localhost:9090/targets
+Grafana credentials:
+
+Username: admin
+Retrieve password privately from EC2:
+
+cat ~/.rag-secrets/grafana-password
+***************************************************
+Step 10: Connect Grafana to Prometheus
+***************************************************
+Inside Grafana:
+
+Connections
+    → Data Sources
+        → Add data source
+            → Prometheus
+Configure:
+
+#Field	Value
+Name	Prometheus
+URL	http://127.0.0.1:9090
+Authentication	None
+Scrape Interval	15s
+#Click Save & Test.
+*************************************************
+Step 11: Import EC2 Infrastructure Dashboard
+*************************************************
+Grafana:
+
+Dashboards
+    → New
+        → Import
+Enter dashboard ID:
+
+1860
+#Select Prometheus and click Import.
+
+#This is the commonly used Node Exporter Full dashboard.
+
+#It provides:
+
+CPU utilization.
+Memory utilization.
+Disk space.
+Network traffic.
+Disk I/O.
+System load.
+Server uptime.
+***********************************************************
+Step 12: Create Custom Agentic RAG Dashboard
+***********************************************************
+#Create a new Grafana dashboard named:
+
+SamimAI — Agentic RAG Production Monitoring
+#Add the following PromQL queries.
+
+Panel 1 — Total Chat Requests
+sum(rag_queries_total)
+
+Panel 2 — Requests Per Minute
+sum(rate(rag_queries_total[5m])) * 60
+
+Panel 3 — Successful Response Percentage
+100 *
+sum(increase(rag_queries_total{status="success"}[1h]))
+/
+clamp_min(sum(increase(rag_queries_total[1h])), 1)
+
+Panel 4 — Fallback Count
+sum(increase(rag_queries_total{status="fallback"}[1h]))
+
+Panel 5 — Average RAG Latency
+sum(rate(rag_pipeline_duration_seconds_sum[15m]))
+/
+sum(rate(rag_pipeline_duration_seconds_count[15m]))
+
+Panel 6 — P95 RAG Latency
+histogram_quantile(
+  0.95,
+  sum(rate(rag_pipeline_duration_seconds_bucket[15m])) by (le)
+)
+
+Panel 7 — Query Rewrite Count
+sum(increase(rag_query_rewrites_total[1h]))
+
+Panel 8 — Long-Term Memory Usage
+sum(increase(rag_long_term_memory_usage_total[1h]))
+
+Panel 9 — Authentication Failures
+sum(increase(rag_http_requests_total{status="401"}[1h]))
+
+Panel 10 — Rate Limit Violations
+sum(increase(rag_http_requests_total{status="429"}[1h]))
+
+Panel 11 — Server Errors
+sum(increase(rag_http_requests_total{status=~"5.."}[1h]))
+
+Panel 12 — FastAPI Metrics Availability
+up{job="rag-api"}
+
+Recommended Dashboard Design
+┌──────────────────────────────────────────────────────────┐
+│       SAMIMAI — AGENTIC RAG PRODUCTION MONITORING       │
+├─────────────┬──────────────┬─────────────┬───────────────┤
+│ Total Chats │ Success Rate │ Avg Latency │ P95 Latency   │
+│   1,254     │    94.5%     │   12.4s     │    29.2s      │
+├─────────────┴──────────────┼─────────────┴───────────────┤
+│                            │                             │
+│   Requests Per Minute      │    RAG Response Latency     │
+│       Time Series          │        Time Series          │
+│                            │                             │
+├─────────────┬──────────────┼─────────────┬───────────────┤
+│ Fallbacks   │ Rewrites     │ LTM Recall  │ HTTP Errors   │
+│    24       │    58        │    125      │      3        │
+├─────────────┴──────────────┼─────────────┴───────────────┤
+│                            │                             │
+│     CPU Utilization        │      RAM Utilization        │
+│                            │                             │
+├────────────────────────────┼─────────────────────────────┤
+│     Authentication Errors  │      Rate Limit Violations  │
+└────────────────────────────┴─────────────────────────────┘
+
+Important: Successful response percentage measures application status, 
+not factual accuracy or hallucination rate. Those require separate RAG evaluation.
+*******************************************************
+Step 13: Recommended Alerts
+********************************************************
+Configure Grafana alert rules initially using these thresholds.
+
+Metric	Alert Condition	Duration
+FastAPI metrics unavailable	up == 0	1 minute
+CPU utilization	>90%	10 minutes
+Memory utilization	>90%	5 minutes
+Disk utilization	>85%	5 minutes
+HTTP 5xx	>5 errors	5 minutes
+RAG P95 latency	>120 seconds	10 minutes
+Fallback percentage	>30% with sufficient traffic	15 minutes
+Tune these thresholds after observing your actual CPU inference performance.
+********************************************************
+Step 14: Verify Complete Deployment
+********************************************************
+docker ps --format "table {{.Names}}\t{{.Status}}"
+Expected:
+
+NAMES                 STATUS
+
+rag-postgres          Up
+rag-valkey            Up
+rag-ollama            Up
+rag-node-exporter     Up
+rag-prometheus        Up
+rag-grafana           Up
+
+sudo systemctl is-active nginx rag-api
+docker stats --no-stream
+free -h
+pip freeze > requirements.txt
+
+Final Monitoring Infrastructure
+Service	Port	Public Access
+NGINX HTTP	80	✅
+NGINX HTTPS	443	✅
+FastAPI	Unix socket	❌
+PostgreSQL	5432	❌
+Valkey	6379	❌
+Ollama	11434	❌
+Node Exporter	9100	❌
+NGINX Metrics	9101	❌
+Prometheus	9090	❌
+Grafana	3000	❌
+
+Additional Resource Limits
+Component	Container Memory Limit
+Node Exporter	128 MB
+Prometheus	512 MB
+Grafana	512 MB
+Total	1,152 MB
+**********************************************************

@@ -1,0 +1,625 @@
+************************************************
+Phase-2.8-AWS-Route53-NGINX-HTTPS-FastAPI
+I already own samimai.in and use AWS Route 53, 
+we will create a production-style deployment using a Unix domain socket 
+instead of 127.0.0.1:8000.
+********************************************
+I recommend using api.samimai.in so your existing main website remains unaffected.
+***************************************************
+1. Final Architecture
+**************************************************
+                     Internet Users
+                            │
+                            ▼
+                   https://api.samimai.in
+                            │
+                            ▼
+                    AWS Route 53
+                  A Record DNS Lookup
+                            │
+                            ▼
+                 EC2 Public / Elastic IP
+                            │
+                     HTTPS Port 443
+                            │
+                 ┌──────────▼──────────┐
+                 │       NGINX         │
+                 │                     │
+                 │ SSL / Let's Encrypt │
+                 │ Reverse Proxy       │
+                 │ Security Headers    │
+                 │ Request Limits      │
+                 └──────────┬──────────┘
+                            │
+                     Unix Socket
+                /run/rag-api/uvicorn.sock
+                            │
+                 ┌──────────▼──────────┐
+                 │      FastAPI        │
+                 │ JWT Authentication  │
+                 │ Input Guardrails    │
+                 │ Valkey Rate Limit   │
+                 └──────────┬──────────┘
+                            │
+                    LangGraph Agent
+                            │
+          ┌─────────────────┼─────────────────┐
+          ▼                 ▼                 ▼
+    PostgreSQL           Valkey            Ollama
+    + pgvector        Dual Memory        Qwen3-4B
+       :5432             :6379             :11434
+--------------------------
+Deployment Decisions
+-------------------------
+Component	Configuration
+Domain	samimai.in
+API Subdomain	api.samimai.in
+Future Chatbot UI	chat.samimai.in
+DNS	AWS Route 53
+Server	Existing m6i.xlarge
+Reverse Proxy	NGINX
+FastAPI Communication	Unix domain socket
+FastAPI Port 8000	❌ Removed
+SSL	Let's Encrypt
+SSL Renewal	Certbot
+Process Management	systemd
+AWS Load Balancer	Not required
+AWS API Gateway	Not required
+Step 1: Configure AWS Elastic IP
+Recommended to prevent your EC2 public IP from changing.
+
+AWS Console:
+
+EC2
+ └── Network & Security
+      └── Elastic IPs
+           └── Allocate Elastic IP address
+Then:
+
+Actions
+ └── Associate Elastic IP address
+      └── Select your existing EC2 instance
+Note the allocated IP address. AWS charges for public IPv4 addresses. 
+If your instance already has an Elastic IP, reuse it.
+****************************************************
+Step 2: Configure AWS Route 53
+***************************************************
+AWS Console:
+
+Route 53
+ └── Hosted Zones
+      └── samimai.in
+           └── Create Record
+Configure:
+
+Field	Value
+Record name	api
+Record type	A — IPv4 address
+Alias	Off
+Value	Your EC2 Elastic IP
+TTL	300
+Routing policy	Simple
+Result:
+
+api.samimai.in → EC2 Elastic IP
+Do not modify existing samimai.in records.
+
+Verify DNS
+sudo apt update
+
+sudo apt install -y dnsutils
+dig +short api.samimai.in
+Expected:
+
+YOUR_EC2_ELASTIC_IP
+Step 3: Configure AWS Security Group
+EC2 → Security Groups → Edit inbound rules
+Type	Port	Source
+SSH	22	Your IP/32
+HTTP	80	0.0.0.0/0
+HTTPS	443	0.0.0.0/0
+Remove public inbound rules for:
+
+8000   FastAPI
+5432   PostgreSQL
+6379   Valkey
+11434  Ollama
+****************************************
+Step 4: Install NGINX and Certbot
+****************************************
+sudo apt install -y nginx certbot
+sudo systemctl enable --now nginx
+
+Verify:
+
+nginx -v
+
+certbot --version
+*******************************************
+Step 5: Change FastAPI From Port 8000 to Unix Socket
+*******************************************
+Current
+NGINX → 127.0.0.1:8000 → FastAPI
+
+New
+
+NGINX → /run/rag-api/uvicorn.sock → FastAPI
+
+Backup existing service:
+
+sudo cp /etc/systemd/system/rag-api.service \
+/etc/systemd/system/rag-api.service.bak
+
+Update service:
+
+sudo tee /etc/systemd/system/rag-api.service > /dev/null <<'EOF'
+[Unit]
+Description=BSNL Agentic RAG FastAPI Service
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+
+User=ubuntu
+Group=www-data
+
+WorkingDirectory=/home/ubuntu/agentic-rag
+
+RuntimeDirectory=rag-api
+RuntimeDirectoryMode=0750
+UMask=0007
+
+Environment=HF_HOME=/data/models
+Environment=OMP_NUM_THREADS=3
+Environment=MKL_NUM_THREADS=3
+Environment=TOKENIZERS_PARALLELISM=false
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/home/ubuntu/agentic-rag/.venv/bin/python -m uvicorn api.main:app --uds /run/rag-api/uvicorn.sock --workers 1 --proxy-headers --forwarded-allow-ips=*
+
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+
+#The trusted forwarding setting is appropriate here because
+#Uvicorn only listens on the restricted Unix socket, and NGINX will overwrite the forwarding headers.
+
+Restart:
+
+sudo systemctl daemon-reload
+
+sudo systemctl enable rag-api
+
+sudo systemctl restart rag-api
+sleep 10
+
+sudo systemctl status rag-api --no-pager
+
+Verify Unix Socket
+
+ls -lh /run/rag-api/
+
+Expected:
+
+uvicorn.sock
+Test FastAPI through Unix Socket
+
+sudo -u www-data curl -s \
+--unix-socket /run/rag-api/uvicorn.sock \
+http://localhost/health \
+| python3 -m json.tool
+
+Expected:
+
+{
+    "status": "healthy",
+    "services": {
+        "postgresql": "healthy",
+        "valkey": "healthy",
+        "ollama": "healthy"
+    }
+}
+Verify port 8000 is removed:
+
+sudo ss -ltnp | grep ':8000'
+Expected: No output.
+*******************************************
+Step 6: Configure Initial NGINX Server
+******************************************
+Create SSL verification directory:
+
+sudo mkdir -p /var/www/certbot
+
+Create NGINX configuration:
+
+sudo tee /etc/nginx/sites-available/rag-api > /dev/null <<'EOF'
+server {
+
+    listen 80;
+
+    server_name api.samimai.in;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 404;
+    }
+}
+EOF
+
+Enable configuration:
+
+sudo ln -sfn \
+/etc/nginx/sites-available/rag-api \
+/etc/nginx/sites-enabled/rag-api
+
+Validate:
+
+sudo nginx -t
+Expected:
+
+syntax is ok
+test is successful
+
+sudo systemctl reload nginx
+**************************************************
+Step 7: Generate Free SSL Certificate
+**************************************************
+Ensure api.samimai.in resolves to your EC2 public IP.
+
+sudo certbot certonly \
+--webroot \
+-w /var/www/certbot \
+-d api.samimai.in
+
+Enter your email and accept the terms.
+
+Expected certificate locations:
+
+/etc/letsencrypt/live/api.samimai.in/fullchain.pem
+
+/etc/letsencrypt/live/api.samimai.in/privkey.pem
+
+Verify:
+
+sudo certbot certificates
+
+Step 8: Configure Production NGINX Reverse Proxy
+
+sudo tee /etc/nginx/sites-available/rag-api > /dev/null <<'EOF'
+upstream rag_backend {
+
+    server unix:/run/rag-api/uvicorn.sock;
+
+    keepalive 8;
+}
+
+
+server {
+
+    listen 80;
+
+    server_name api.samimai.in;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 308 https://api.samimai.in$request_uri;
+    }
+}
+
+
+server {
+
+    listen 443 ssl;
+
+    server_name api.samimai.in;
+
+    ssl_certificate /etc/letsencrypt/live/api.samimai.in/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.samimai.in/privkey.pem;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    ssl_session_cache shared:RAGSSL:10m;
+    ssl_session_timeout 1d;
+
+    server_tokens off;
+
+    client_max_body_size 32k;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    access_log /var/log/nginx/rag-api-access.log;
+    error_log /var/log/nginx/rag-api-error.log;
+
+    # Public API endpoints
+    location /api/v1/ {
+
+        proxy_pass http://rag_backend;
+
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+
+        proxy_set_header Authorization $http_authorization;
+
+        proxy_set_header Connection "";
+
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 600s;
+        proxy_read_timeout 600s;
+
+        proxy_buffering off;
+        proxy_cache off;
+    }
+
+    # Public service identification
+    location = / {
+
+        default_type application/json;
+
+        return 200 '{"service":"SamimAI Agentic RAG API","version":"1.0.0"}';
+    }
+
+    # Do not expose internal endpoints
+    location = /docs {
+        return 404;
+    }
+
+    location = /redoc {
+        return 404;
+    }
+
+    location = /openapi.json {
+        return 404;
+    }
+
+    location = /health {
+        return 404;
+    }
+
+    location / {
+        return 404;
+    }
+}
+EOF
+
+------------------------------
+Configuration Highlights
+----------------------------
+Configuration	Purpose
+Unix socket	No FastAPI TCP port
+HTTP 308	Redirect HTTP to HTTPS
+TLS 1.2/1.3	Encrypted communication
+Authorization forwarding	JWT authentication
+Real IP forwarding	Accurate login rate limiting
+600-second timeout	CPU-based LLM processing
+Proxy buffering off	Future streaming support
+32 KB request limit	Restrict oversized requests
+Private Swagger	Prevent public API documentation exposure
+***********************************************
+Step 9: Validate and Restart NGINX
+***********************************************
+sudo nginx -t
+sudo systemctl reload nginx
+sudo systemctl status nginx --no-pager
+*********************************************
+Step 10: Test Public HTTPS Endpoint
+From EC2 or your laptop:
+**********************************************
+curl -s https://api.samimai.in/
+
+Expected:
+
+{
+    "service": "SamimAI Agentic RAG API",
+    "version": "1.0.0"
+}
+
+Verify HTTP Redirect
+curl -I http://api.samimai.in
+Expected:
+
+HTTP/1.1 308 Permanent Redirect
+Location: https://api.samimai.in/
+
+Test Authentication Protection
+curl -s https://api.samimai.in/api/v1/auth/me
+Expected:
+
+{
+    "detail": "Authentication required"
+}
+Step 11: Test JWT Login Through Domain
+cd ~/agentic-rag
+
+source .venv/bin/activate
+export BASE_URL="https://api.samimai.in"
+TOKEN=$(python3 -c '
+import requests
+from getpass import getpass
+
+r = requests.post(
+    "https://api.samimai.in/api/v1/auth/login",
+    json={
+        "username": "user001",
+        "password": getpass("Enter password: ")
+    },
+    timeout=15
+)
+
+r.raise_for_status()
+
+print(r.json()["access_token"])
+')
+
+Verify:
+
+curl -s \
+"$BASE_URL/api/v1/auth/me" \
+-H "Authorization: Bearer $TOKEN" \
+| python3 -m json.tool
+
+Expected:
+
+{
+    "user_id": "1",
+    "username": "user001",
+    "access_group": "internal"
+}
+****************************************************
+Step 12: Test Complete Agentic RAG Through Domain
+****************************************************
+Create Session
+
+SESSION_ID=$(curl -s -X POST \
+"$BASE_URL/api/v1/session" \
+-H "Authorization: Bearer $TOKEN" \
+| python3 -c "import sys,json; print(json.load(sys.stdin)['session_id'])")
+echo "$SESSION_ID"
+
+Chat Request
+
+curl -s -X POST \
+"$BASE_URL/api/v1/chat" \
+-H "Authorization: Bearer $TOKEN" \
+-H "Content-Type: application/json" \
+-d "{
+    \"session_id\": \"$SESSION_ID\",
+    \"query\": \"Why is my LOS indicator blinking red?\"
+}" | python3 -m json.tool
+
+Example response:
+
+{
+    "session_id": "550e8400-e29b-41d4-a716-446655440000",
+    "answer": "Please verify your optical fiber connection. [S1]",
+    "status": "success",
+    "sources": [
+        {
+            "citation": "S1",
+            "source": "test.txt"
+        }
+    ],
+    "memory_used": false,
+    "retry_count": 0,
+    "latency": 15.42
+}
+This tests the complete workflow:
+
+Internet
+   ↓
+Route 53
+   ↓
+EC2 Elastic IP
+   ↓
+NGINX HTTPS
+   ↓
+Unix Socket
+   ↓
+FastAPI
+   ↓
+JWT Authentication
+   ↓
+Valkey Rate Limiting
+   ↓
+Dual Memory
+   ↓
+LangGraph Agent
+   ↓
+Hybrid Retrieval
+   ↓
+BGE Reranker
+   ↓
+Ollama Qwen3-4B
+   ↓
+Grounded JSON Response
+
+***************************************
+Step 13: Automatic SSL Renewal
+**************************************
+sudo systemctl enable --now certbot.timer
+Create NGINX reload hook:
+
+sudo mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+
+sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh > /dev/null <<'EOF'
+#!/bin/sh
+nginx -t && systemctl reload nginx
+EOF
+
+
+sudo chmod +x \
+/etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+
+Test renewal:
+
+sudo certbot renew --dry-run
+Verify timer:
+
+sudo systemctl list-timers | grep certbot
+***************************************************
+Step 14: Useful Production Commands
+***************************************************
+FastAPI Logs
+
+sudo journalctl -u rag-api -f
+
+NGINX Access Logs
+
+sudo tail -f /var/log/nginx/rag-api-access.log
+
+NGINX Error Logs
+
+sudo tail -f /var/log/nginx/rag-api-error.log
+
+Internal Health Check
+
+curl -s \
+--unix-socket /run/rag-api/uvicorn.sock \
+http://localhost/health \
+| python3 -m json.tool
+
+Check Open Ports
+
+sudo ss -ltnp
+Check Docker Resources
+docker stats --no-stream
+
+Restart Application
+
+sudo systemctl restart rag-api
+
+Final Deployment Summary
+Component	Address	Visibility
+API	https://api.samimai.in	Public HTTPS
+Login	/api/v1/auth/login	Public, rate limited
+Chat	/api/v1/chat	JWT protected
+Session	/api/v1/session	JWT protected
+Memory	/api/v1/memory	JWT protected
+FastAPI	/run/rag-api/uvicorn.sock	Internal
+PostgreSQL	127.0.0.1:5432	Internal
+Valkey	127.0.0.1:6379	Internal
+Ollama	127.0.0.1:11434	Internal
+Swagger	/docs	Blocked publicly
+Future Chat UI	https://chat.samimai.in	Planned
+No FastAPI port 8000. No additional AWS infrastructure required beyond DNS and the public IP.
+
+Before public production use, replace the current PostgreSQL superuser application credentials 
+with a least-privilege database role, remove test accounts, and verify the document permissions and backup policy.

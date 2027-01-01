@@ -1,0 +1,27 @@
+Here are the main takeaways from the **vLLM vs. Ollama** comparison image:
+
+* vLLM — High-Throughput Production
+* Target: Multi-user production servers and enterprise RAG pipelines 
+  running on dedicated cloud GPUs (e.g., AWS `g5`/`g6`, NVIDIA A10G / L4 / A100).
+* Core Engine: Python/C++/CUDA using PagedAttention for 
+  optimized VRAM/KV-cache management.
+* Concurrency: Built for 100+ simultaneous requests 
+  via continuous batching and prefix caching.
+* Model Formats: Hugging Face Safetensors, AWQ, GPTQ, FP8, and Marlin.
+* Best For: High-concurrency API servers, multi-user RAG, agentic workflows, 
+  and Prometheus/Kubernetes monitoring.
+
+
+* Ollama — Local Development & Prototyping
+* Target: Local workstations, laptops (Apple Silicon, Windows/WSL2), and CPU-only 
+  or single-GPU setups.
+* Core Engine: Go wrapper around llama.cpp for GGUF execution.
+* Concurrency: Best for 1–4 concurrent requests with dynamic model loading and idle unloading.
+* Model Formats: Quantized GGUF models (`Q4_K_M`, `Q5_K_M`, `Q8_0`).
+* Best For: Fast local prompt testing, zero-friction CLI switching (`ollama run`), 
+  CPU-only prototyping, and offline sandboxes.
+
+
+* Quick Decision Rule
+* Choose vLLM for production traffic, high concurrency, dedicated GPUs, and low latency under heavy load.
+* Choose Ollama for local development, CPU-only prototyping, and single-user offline testing.

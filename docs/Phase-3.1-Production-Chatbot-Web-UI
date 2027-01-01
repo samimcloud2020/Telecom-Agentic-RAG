@@ -1,0 +1,1883 @@
+**************************************************
+Phase-3.1-Production-Chatbot-Web-UI
+***************************************************
+
+We will deploy your chatbot frontend at **https://chat.samimai.in** using React, 
+hosted directly through your existing NGINX server.
+
+****************************************
+## 1. Architecture
+****************************************
+                   Internet Users
+                         │
+                         ▼
+                 chat.samimai.in
+                         │
+                    Route 53
+                         │
+                    NGINX :443
+                         │
+             ┌───────────┴───────────┐
+             ▼                       ▼
+        React Frontend          /api/v1/*
+        Static Files            Reverse Proxy
+                                     │
+                                 Unix Socket
+                                     │
+                                  FastAPI
+                                     │
+                             JWT Authentication
+                                     │
+                              Dual Memory
+                                     │
+                             LangGraph Agent
+                                     │
+                              RAG + Ollama
+```
+
+Your existing `api.samimai.in` will continue working independently. 
+The frontend will use same-origin API requests through NGINX to avoid unnecessary CORS configuration.
+
+## 2. UI Features
+
+| Feature | Included |
+|---|---|
+| Login page | ✅ |
+| JWT authentication | ✅ |
+| Modern chatbot interface | ✅ |
+| Responsive mobile layout | ✅ |
+| New conversation | ✅ |
+| Current session history | ✅ |
+| Source citations | ✅ |
+| Response latency | ✅ |
+| Memory management | ✅ |
+| Remember conversation | ✅ |
+| Resume previous issue | ✅ |
+| Clear conversation | ✅ |
+| Delete saved memories | ✅ |
+| Logout | ✅ |
+| Loading indicator | ✅ |
+
+### Proposed UI Design
+
+```text
+┌────────────────────┬──────────────────────────────────────────┐
+│                    │  SamimAI Assistant              ● Online│
+│   ◈ SamimAI        ├──────────────────────────────────────────┤
+│   FTTH Support     │                                          │
+│                    │         How can I help you?               │
+│ + New Chat         │                                          │
+│                    │  ┌────────────────────────────────────┐  │
+│ ────────────────   │  │ Internet not working               │  │
+│                    │  │ LOS indicator blinking red         │  │
+│ Memory             │  │ Router troubleshooting             │  │
+│                    │  └────────────────────────────────────┘  │
+│  Remember Chat     │                                          │
+│  Saved Memories    │                  ┌────────────────────┐  │
+│  Resume Issue      │                  │ My LOS is red      │  │
+│                    │                  └────────────────────┘  │
+│ ────────────────   │                                          │
+│                    │  ◈ Check your optical fiber cable.       │
+│  Clear Chat        │                                          │
+│                    │    [S1] FTTH Guide.pdf                   │
+│                    │                                          │
+│ ────────────────   │  ┌────────────────────────────────────┐  │
+│  user001           │  │ Ask a question...             ➤    │  │
+│  Logout            │  └────────────────────────────────────┘  │
+└────────────────────┴──────────────────────────────────────────┘
+****************************************************************
+# Step 1: Configure Route 53
+****************************************************************
+AWS Console:
+
+Route 53
+ → Hosted Zones
+ → samimai.in
+ → Create Record
+
+| Field | Value |
+|---|---|
+| Record Name | `chat` |
+| Record Type | A |
+| Value | Existing EC2 Elastic IP |
+| TTL | 300 |
+| Routing | Simple |
+
+Your DNS records will be:
+
+
+api.samimai.in  → EC2 Elastic IP
+chat.samimai.in → Same EC2 Elastic IP
+
+
+Verify:
+
+
+dig +short chat.samimai.in
+
+*******************************************
+# Step 2: Create Frontend Project
+******************************************
+cd ~/agentic-rag
+
+mkdir -p frontend/src
+
+cd frontend
+
+#Create package configuration:
+
+
+cat > package.json <<'EOF'
+{
+  "name": "samimai-chat",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "build": "esbuild src/main.jsx --bundle --minify --outfile=dist/app.js"
+  },
+  "dependencies": {
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "lucide-react": "0.468.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.5"
+  }
+}
+EOF
+
+
+We will use Docker temporarily to build React, so installing Node.js directly on EC2 is unnecessary.
+****************************************************
+# Step 3: Create HTML
+***************************************************
+cat > index.html <<'EOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#10233f">
+    <title>SamimAI | FTTH Support</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <div id="root"></div>
+    <script src="/app.js" defer></script>
+</body>
+</html>
+EOF
+************************************************
+# Step 4: Create React Application
+**********************************************
+nano src/main.jsx
+
+Paste:
+
+jsx
+import React, {
+  useState,
+  useEffect,
+  useRef
+} from "react";
+
+import { createRoot } from "react-dom/client";
+
+import {
+  Bot,
+  Send,
+  Plus,
+  Brain,
+  History,
+  Trash2,
+  LogOut,
+  FileText,
+  User,
+  Menu,
+  X,
+  LoaderCircle,
+  Bookmark,
+  RotateCcw,
+  Wifi,
+  ShieldCheck
+} from "lucide-react";
+
+
+const API = "/api/v1";
+
+const suggestions = [
+  "My internet is not working",
+  "Why is my LOS light blinking red?",
+  "How do I troubleshoot my router?",
+  "How do I restart my ONT?"
+];
+
+
+function App() {
+
+  const [token, setToken] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+
+  const [session, setSession] = useState("");
+  const [messages, setMessages] = useState([]);
+  const [query, setQuery] = useState("");
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [sidebar, setSidebar] = useState(false);
+
+  const [modal, setModal] = useState(null);
+
+  const bottom = useRef(null);
+  const input = useRef(null);
+
+
+  useEffect(() => {
+    bottom.current?.scrollIntoView({
+      behavior: "smooth"
+    });
+  }, [messages, busy]);
+
+
+  function logout() {
+
+    setToken("");
+    setPassword("");
+    setSession("");
+    setMessages([]);
+    setQuery("");
+    setModal(null);
+    setError("");
+    setSidebar(false);
+  }
+
+
+  async function api(
+    path,
+    method = "GET",
+    body = null,
+    auth = token
+  ) {
+
+    const headers = {
+      "Content-Type": "application/json"
+    };
+
+    if (auth) {
+      headers.Authorization = `Bearer ${auth}`;
+    }
+
+    const response = await fetch(API + path, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined
+    });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+
+      if (response.status === 401 && auth) {
+
+        logout();
+
+        throw new Error(
+          "Session expired. Please sign in again."
+        );
+      }
+
+      throw new Error(
+        typeof data.detail === "string"
+          ? data.detail
+          : `Request failed (${response.status})`
+      );
+    }
+
+    return data;
+  }
+
+
+  async function execute(action) {
+
+    if (busy) return;
+
+    setBusy(true);
+    setError("");
+
+    try {
+
+      await action();
+
+    } catch (e) {
+
+      setError(e.message);
+
+    } finally {
+
+      setBusy(false);
+    }
+  }
+
+
+  function login(e) {
+
+    e.preventDefault();
+
+    execute(async () => {
+
+      const data = await api(
+        "/auth/login",
+        "POST",
+        {
+          username: username.trim(),
+          password
+        },
+        ""
+      );
+
+      const id = sessionStorage.getItem(
+        "samimai-session:" + username.trim().toLowerCase()
+      );
+
+      let current = id;
+      let oldMessages = [];
+
+      if (current) {
+
+        const history = await api(
+          `/history/${current}`,
+          "GET",
+          null,
+          data.access_token
+        );
+
+        oldMessages = history.history.flatMap(turn => [
+          {
+            role: "user",
+            text: turn.user
+          },
+          {
+            role: "assistant",
+            text: turn.assistant
+          }
+        ]);
+
+      } else {
+
+        const created = await api(
+          "/session",
+          "POST",
+          null,
+          data.access_token
+        );
+
+        current = created.session_id;
+      }
+
+      sessionStorage.setItem(
+        "samimai-session:" + username.trim().toLowerCase(),
+        current
+      );
+
+      setSession(current);
+      setMessages(oldMessages);
+      setToken(data.access_token);
+      setPassword("");
+    });
+  }
+
+
+  function newChat() {
+
+    execute(async () => {
+
+      const data = await api("/session", "POST");
+
+      setSession(data.session_id);
+
+      sessionStorage.setItem(
+        "samimai-session:" + username.trim().toLowerCase(),
+        data.session_id
+      );
+
+      setMessages([]);
+      setQuery("");
+      setSidebar(false);
+    });
+  }
+
+
+  function send(text = query, resume = false) {
+
+    if (!text.trim() || busy) return;
+
+    const question = text.trim();
+
+    setQuery("");
+
+    setMessages(old => [
+      ...old,
+      {
+        role: "user",
+        text: question
+      }
+    ]);
+
+    setSidebar(false);
+
+    execute(async () => {
+
+      const result = await api(
+        "/chat",
+        "POST",
+        {
+          session_id: session,
+          query: question,
+          resume
+        }
+      );
+
+      setMessages(old => [
+        ...old,
+        {
+          role: "assistant",
+          text: result.answer,
+          sources: result.sources,
+          latency: result.latency,
+          memory: result.memory_used
+        }
+      ]);
+    });
+  }
+
+
+  function clearChat() {
+
+    if (!window.confirm("Clear current conversation?")) {
+      return;
+    }
+
+    execute(async () => {
+
+      await api(`/history/${session}`, "DELETE");
+
+      setMessages([]);
+      setSidebar(false);
+    });
+  }
+
+
+  function rememberChat() {
+
+    execute(async () => {
+
+      const data = await api(
+        "/memory/preview",
+        "POST",
+        { session_id: session }
+      );
+
+      setModal({
+        type: "preview",
+        title: "Remember this conversation?",
+        ...data
+      });
+
+      setSidebar(false);
+    });
+  }
+
+
+  function saveMemory() {
+
+    execute(async () => {
+
+      await api(
+        "/memory/save",
+        "POST",
+        {
+          session_id: session,
+          preview_id: modal.preview_id
+        }
+      );
+
+      setModal({
+        title: "Memory saved",
+        message: "You can resume this issue in a future session."
+      });
+    });
+  }
+
+
+  function showMemories() {
+
+    execute(async () => {
+
+      const data = await api("/memory");
+
+      setModal({
+        type: "memories",
+        title: "Saved memories",
+        memories: data.memories
+      });
+
+      setSidebar(false);
+    });
+  }
+
+
+  function deleteMemories() {
+
+    if (!window.confirm("Delete all saved memories?")) {
+      return;
+    }
+
+    execute(async () => {
+
+      await api("/memory", "DELETE");
+
+      setModal({
+        title: "Memories deleted",
+        message: "Your saved long-term memories were removed."
+      });
+    });
+  }
+
+
+  if (!token) {
+
+    return (
+      <div className="login-page">
+
+        <form className="login-card" onSubmit={login}>
+
+          <div className="brand-icon">
+            <Bot size={32} />
+          </div>
+
+          <h1>SamimAI</h1>
+
+          <p className="subtitle">
+            Intelligent FTTH Support
+          </p>
+
+          <label>Username</label>
+
+          <input
+            value={username}
+            onChange={e => setUsername(e.target.value)}
+            placeholder="Enter your username"
+            autoComplete="username"
+            required
+          />
+
+          <label>Password</label>
+
+          <input
+            type="password"
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+            placeholder="Enter your password"
+            autoComplete="current-password"
+            required
+          />
+
+          {error && <div className="error">{error}</div>}
+
+          <button className="primary" disabled={busy}>
+            {busy ? "Signing in..." : "Sign in"}
+          </button>
+
+          <div className="secure">
+            <ShieldCheck size={16} />
+            Secure access
+          </div>
+
+        </form>
+
+      </div>
+    );
+  }
+
+
+  return (
+    <div className="app">
+
+      {sidebar &&
+        <div
+          className="overlay"
+          onClick={() => setSidebar(false)}
+        />
+      }
+
+      <aside className={sidebar ? "sidebar open" : "sidebar"}>
+
+        <div className="brand">
+          <Bot size={29} />
+          <strong>SamimAI</strong>
+        </div>
+
+        <div className="brand-sub">
+          FTTH SUPPORT
+        </div>
+
+        <button
+          className="new-chat"
+          onClick={newChat}
+          disabled={busy}
+        >
+          <Plus size={19} />
+          New conversation
+        </button>
+
+        <div className="nav-label">MEMORY</div>
+
+        <button onClick={rememberChat} disabled={busy}>
+          <Bookmark size={18} />
+          Remember conversation
+        </button>
+
+        <button onClick={showMemories} disabled={busy}>
+          <Brain size={18} />
+          Saved memories
+        </button>
+
+        <button
+          disabled={busy}
+          onClick={() =>
+            send("Continue my previous issue", true)
+          }
+        >
+          <History size={18} />
+          Resume previous issue
+        </button>
+
+        <div className="nav-label">CONVERSATION</div>
+
+        <button onClick={clearChat} disabled={busy}>
+          <Trash2 size={18} />
+          Clear chat
+        </button>
+
+        <div className="sidebar-bottom">
+
+          <div className="profile">
+            <User size={20} />
+            {username}
+          </div>
+
+          <button onClick={logout} disabled={busy}>
+            <LogOut size={18} />
+            Sign out
+          </button>
+
+        </div>
+
+      </aside>
+
+
+      <main>
+
+        <header>
+
+          <button
+            className="menu"
+            aria-label="Open navigation"
+            onClick={() => setSidebar(true)}
+          >
+            <Menu />
+          </button>
+
+          <div>
+            <h2>FTTH Assistant</h2>
+            <small>Technical Support</small>
+          </div>
+
+          <div className="online">
+            <span />
+            Connected
+          </div>
+
+        </header>
+
+
+        <section className="messages">
+
+          {messages.length === 0 && !busy &&
+
+            <div className="welcome">
+
+              <div className="welcome-icon">
+                <Wifi size={36} />
+              </div>
+
+              <h1>How can I help you today?</h1>
+
+              <p>
+                Ask about your internet connection,
+                router or FTTH service.
+              </p>
+
+              <div className="suggestions">
+
+                {suggestions.map(item => (
+
+                  <button
+                    key={item}
+                    onClick={() => send(item)}
+                  >
+                    {item}
+                  </button>
+
+                ))}
+
+              </div>
+
+            </div>
+          }
+
+
+          {messages.map((message, index) => (
+
+            <div
+              className={`message ${message.role}`}
+              key={index}
+            >
+
+              <div className="avatar">
+
+                {message.role === "user"
+                  ? <User size={20} />
+                  : <Bot size={21} />
+                }
+
+              </div>
+
+              <div className="bubble">
+
+                <div className="message-text">
+                  {message.text}
+                </div>
+
+                {message.sources?.length > 0 &&
+
+                  <div className="sources">
+
+                    {message.sources.map(source => (
+
+                      <div
+                        className="source"
+                        key={source.citation}
+                      >
+                        <FileText size={14} />
+                        [{source.citation}] {source.source}
+                      </div>
+
+                    ))}
+
+                  </div>
+                }
+
+                {message.latency !== undefined &&
+
+                  <div className="response-info">
+
+                    {message.latency}s
+
+                    {message.memory &&
+                      " · Previous issue recalled"
+                    }
+
+                  </div>
+                }
+
+              </div>
+
+            </div>
+
+          ))}
+
+
+          {busy &&
+
+            <div className="thinking">
+
+              <LoaderCircle
+                className="spin"
+                size={20}
+              />
+
+              Processing your request...
+
+            </div>
+
+          }
+
+          {error &&
+
+            <div className="error">
+              {error}
+            </div>
+
+          }
+
+          <div ref={bottom} />
+
+        </section>
+
+
+        <footer>
+
+          <div className="composer">
+
+            <textarea
+              ref={input}
+              rows={1}
+              value={query}
+              maxLength={2000}
+              placeholder="Ask a question..."
+              onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => {
+
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+
+                  e.preventDefault();
+                  send();
+                }
+              }}
+            />
+
+            <button
+              className="send"
+              aria-label="Send message"
+              disabled={busy || !query.trim()}
+              onClick={() => send()}
+            >
+              <Send size={20} />
+            </button>
+
+          </div>
+
+          <small>
+            AI-generated answers may contain errors.
+            Never share passwords or OTPs.
+          </small>
+
+        </footer>
+
+      </main>
+
+
+      {modal &&
+
+        <div className="modal-overlay">
+
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+          >
+
+            <div className="modal-title">
+
+              <h3>{modal.title}</h3>
+
+              <button
+                aria-label="Close"
+                onClick={() => setModal(null)}
+              >
+                <X size={20} />
+              </button>
+
+            </div>
+
+            {modal.message && <p>{modal.message}</p>}
+
+            {modal.type === "preview" &&
+
+              <>
+                <p>{modal.summary}</p>
+
+                <small>
+                  Review the summary before saving.
+                  Retention: 90 days.
+                </small>
+
+                <button
+                  className="primary"
+                  onClick={saveMemory}
+                  disabled={busy}
+                >
+                  Save memory
+                </button>
+              </>
+            }
+
+            {modal.type === "memories" &&
+
+              <>
+                {modal.memories.length === 0 &&
+                  <p>No saved memories.</p>
+                }
+
+                {modal.memories.map(item => (
+
+                  <div key={item.id} className="memory-card">
+
+                    <p>{item.summary}</p>
+
+                    <small>
+                      {new Date(item.updated_at).toLocaleString()}
+                    </small>
+
+                  </div>
+
+                ))}
+
+                {modal.memories.length > 0 &&
+
+                  <button
+                    className="danger"
+                    disabled={busy}
+                    onClick={deleteMemories}
+                  >
+                    Delete saved memories
+                  </button>
+
+                }
+              </>
+            }
+
+            {error && <div className="error">{error}</div>}
+
+          </div>
+
+        </div>
+      }
+
+    </div>
+  );
+}
+
+
+createRoot(document.getElementById("root")).render(<App />);
+```
+
+---
+
+# Step 5: Create UI Styling
+
+```bash
+nano style.css
+```
+
+Paste:
+
+```css
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  font-family: Inter, system-ui, sans-serif;
+  color: #192b43;
+  background: #f7f9fc;
+  --navy: #10233f;
+  --primary: #087f88;
+  --border: #e1e8f0;
+  --muted: #728197;
+}
+
+body {
+  margin: 0;
+}
+
+button, input, textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: none;
+  color: inherit;
+  transition: 0.2s;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #12a4ad;
+  outline-offset: 3px;
+}
+
+h1, h2, h3, p {
+  margin: 0;
+}
+
+small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.login-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background:
+    radial-gradient(circle at 80% 20%, #164c61, transparent 55%),
+    #10233f;
+}
+
+.login-card {
+  width: min(420px, 100%);
+  padding: 40px;
+  border-radius: 23px;
+  background: white;
+  box-shadow: 0 20px 80px #0003;
+}
+
+.brand-icon, .welcome-icon {
+  width: 60px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  border-radius: 18px;
+  color: white;
+  background: linear-gradient(135deg, #087f88, #18b6aa);
+}
+
+.login-card h1 {
+  margin-top: 20px;
+  font-size: 30px;
+}
+
+.subtitle {
+  color: var(--muted);
+  margin: 6px 0 28px;
+}
+
+.login-card label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.login-card input {
+  width: 100%;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 20px;
+}
+
+.primary {
+  display: block;
+  width: 100%;
+  background: var(--primary);
+  color: white;
+  padding: 14px;
+  font-weight: 600;
+  border-radius: 10px;
+  margin-top: 12px;
+}
+
+.primary:hover, .send:hover {
+  background: #066b74;
+}
+
+.secure {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 20px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.app {
+  height: 100dvh;
+  display: flex;
+  overflow: hidden;
+}
+
+.sidebar {
+  width: 270px;
+  flex-shrink: 0;
+  background: var(--navy);
+  color: #d5e1f0;
+  padding: 25px 16px;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  font-size: 24px;
+  color: white;
+}
+
+.brand svg {
+  color: #43dfce;
+}
+
+.brand-sub {
+  color: #8fa7c1;
+  font-size: 11px;
+  letter-spacing: 2px;
+  padding: 6px 50px;
+}
+
+.sidebar button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  width: 100%;
+  padding: 13px;
+  border-radius: 9px;
+  font-size: 14px;
+}
+
+.sidebar button:hover {
+  background: #ffffff12;
+}
+
+.sidebar .new-chat {
+  background: #087f88;
+  color: white;
+  margin: 30px 0 15px;
+  font-weight: 600;
+}
+
+.sidebar .new-chat:hover {
+  background: #09999e;
+}
+
+.nav-label {
+  padding: 20px 13px 10px;
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  color: #8da6c2;
+}
+
+.sidebar-bottom {
+  margin-top: auto;
+  border-top: 1px solid #ffffff20;
+  padding-top: 16px;
+}
+
+.profile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  color: white;
+  overflow-wrap: anywhere;
+}
+
+main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  padding: 18px 30px;
+  border-bottom: 1px solid var(--border);
+  background: white;
+  gap: 14px;
+}
+
+header h2 {
+  font-size: 18px;
+}
+
+.online {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: #087f59;
+  border-radius: 20px;
+  padding: 7px 12px;
+  background: #e1f8ed;
+}
+
+.online span {
+  background: #18b778;
+  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+}
+
+.menu {
+  display: none;
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 30px max(20px, calc((100% - 850px) / 2));
+}
+
+.welcome {
+  text-align: center;
+  margin: 8vh auto 20px;
+  max-width: 680px;
+}
+
+.welcome-icon {
+  margin: auto;
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
+}
+
+.welcome h1 {
+  margin: 25px 0 12px;
+  font-size: clamp(24px, 3vw, 34px);
+  letter-spacing: -1px;
+}
+
+.welcome p {
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.suggestions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 15px;
+  margin-top: 35px;
+}
+
+.suggestions button {
+  background: white;
+  padding: 20px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.suggestions button:hover {
+  border-color: var(--primary);
+  transform: translateY(-2px);
+  box-shadow: 0 5px 15px #087f8810;
+}
+
+.message {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 25px;
+}
+
+.message.user {
+  flex-direction: row-reverse;
+}
+
+.avatar {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 37px;
+  height: 37px;
+  border-radius: 11px;
+  background: #daf3ef;
+  color: var(--primary);
+}
+
+.user .avatar {
+  background: #dce8fa;
+  color: #24579e;
+}
+
+.bubble {
+  background: white;
+  border: 1px solid var(--border);
+  padding: 17px 20px;
+  max-width: 82%;
+  border-radius: 4px 18px 18px 18px;
+  line-height: 1.7;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.user .bubble {
+  background: var(--primary);
+  color: white;
+  border: none;
+  border-radius: 18px 4px 18px 18px;
+}
+
+.message-text {
+  white-space: pre-wrap;
+}
+
+.sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding-top: 12px;
+}
+
+.source {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  background: #edf5fa;
+  border-radius: 6px;
+  color: #296088;
+  font-size: 12px;
+}
+
+.response-info {
+  color: var(--muted);
+  margin-top: 10px;
+  font-size: 11px;
+}
+
+.thinking {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--primary);
+  font-size: 14px;
+  padding: 15px;
+}
+
+.spin {
+  animation: rotate 1s linear infinite;
+}
+
+@keyframes rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+footer {
+  padding: 15px 25px 20px;
+  text-align: center;
+}
+
+.composer {
+  display: flex;
+  align-items: center;
+  max-width: 850px;
+  margin: 0 auto 12px;
+  border: 1px solid #d9e2ed;
+  border-radius: 17px;
+  padding: 10px;
+  background: white;
+  box-shadow: 0 4px 25px #12294e08;
+}
+
+.composer:focus-within {
+  border-color: var(--primary);
+}
+
+.composer textarea {
+  flex: 1;
+  border: 0;
+  outline: none;
+  resize: none;
+  padding: 12px;
+  min-width: 0;
+  font-size: 15px;
+  background: transparent;
+  line-height: 1.5;
+}
+
+.send {
+  display: grid;
+  place-items: center;
+  width: 45px;
+  height: 45px;
+  background: var(--primary);
+  color: white;
+  border-radius: 13px;
+}
+
+.error {
+  padding: 12px;
+  margin: 12px 0;
+  border-radius: 10px;
+  background: #fee8e8;
+  color: #ae2626;
+  font-size: 14px;
+}
+
+.modal-overlay, .overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: #10233f66;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.modal {
+  background: white;
+  padding: 25px;
+  width: min(480px, 100%);
+  border-radius: 18px;
+  max-height: 85vh;
+  overflow-y: auto;
+}
+
+.modal-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+
+.modal p {
+  line-height: 1.7;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+.memory-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 15px;
+  margin: 12px 0;
+}
+
+.danger {
+  background: #fee8e8;
+  color: #bd2828;
+  padding: 12px;
+  width: 100%;
+  border-radius: 10px;
+}
+
+@media (max-width: 760px) {
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 110;
+    transform: translateX(-100%);
+    transition: transform 0.2s;
+  }
+
+  .sidebar.open {
+    transform: translateX(0);
+  }
+
+  .menu {
+    display: flex;
+  }
+
+  header {
+    padding: 14px;
+  }
+
+  .messages {
+    padding: 18px 12px;
+  }
+
+  .suggestions {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .suggestions button {
+    padding: 15px;
+  }
+
+  .welcome {
+    margin-top: 3vh;
+  }
+
+  .bubble {
+    font-size: 14px;
+    padding: 14px;
+  }
+
+  footer {
+    padding: 10px 12px 15px;
+  }
+
+  .online {
+    font-size: 11px;
+  }
+
+  .login-card {
+    padding: 28px;
+  }
+}
+**************************************************
+# Step 6: Build React Application
+***************************************************
+cd ~/agentic-rag/frontend
+
+
+mkdir -p dist
+
+Use temporary Node.js Docker container:
+
+
+docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  -e npm_config_cache=/tmp/npm \
+  -v "$PWD:/app" \
+  -w /app \
+  node:22-alpine \
+  sh -c "npm install && npm run build"
+
+
+Copy static files:
+
+
+cp index.html style.css dist/
+
+
+Verify:
+
+
+ls -lh dist/
+
+
+Expected:
+
+
+app.js
+index.html
+style.css
+
+
+The Docker container is automatically removed after building.
+
+******************************************
+# Step 7: Deploy Frontend Files
+******************************************
+
+sudo mkdir -p /var/www/samimai-chat
+
+sudo cp -r dist/. /var/www/samimai-chat/
+
+
+sudo chown -R root:root /var/www/samimai-chat
+
+sudo find /var/www/samimai-chat -type d -exec chmod 755 {} \;
+
+sudo find /var/www/samimai-chat -type f -exec chmod 644 {} \;
+
+Verify:
+
+
+ls -lh /var/www/samimai-chat/
+
+**************************************************
+# Step 8: Configure NGINX for SSL Verification
+*************************************************
+sudo tee /etc/nginx/sites-available/samimai-chat > /dev/null <<'EOF'
+server {
+
+    listen 80;
+
+    server_name chat.samimai.in;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 404;
+    }
+}
+EOF
+
+sudo ln -sfn \
+/etc/nginx/sites-available/samimai-chat \
+/etc/nginx/sites-enabled/samimai-chat
+
+sudo nginx -t
+
+sudo systemctl reload nginx
+*************************************************
+# Step 9: Generate SSL Certificate
+******************************************************
+sudo certbot certonly \
+--webroot \
+-w /var/www/certbot \
+-d chat.samimai.in
+
+
+Verify:
+sudo certbot certificates
+
+You should now have certificates for:
+
+api.samimai.in
+chat.samimai.in
+*************************************************
+# Step 10: Production NGINX Configuration
+*************************************************
+Reuse your existing `rag_backend` upstream from Phase 2.8.
+
+sudo tee /etc/nginx/sites-available/samimai-chat > /dev/null <<'EOF'
+server {
+
+    listen 80;
+
+    server_name chat.samimai.in;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 308 https://chat.samimai.in$request_uri;
+    }
+}
+
+
+server {
+
+    listen 443 ssl;
+
+    server_name chat.samimai.in;
+
+    root /var/www/samimai-chat;
+
+    index index.html;
+
+    ssl_certificate /etc/letsencrypt/live/chat.samimai.in/fullchain.pem;
+
+    ssl_certificate_key /etc/letsencrypt/live/chat.samimai.in/privkey.pem;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    server_tokens off;
+
+    client_max_body_size 32k;
+
+    add_header X-Content-Type-Options nosniff always;
+
+    add_header X-Frame-Options DENY always;
+
+    add_header Referrer-Policy no-referrer always;
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'" always;
+
+    access_log /var/log/nginx/samimai-chat-access.log;
+
+    error_log /var/log/nginx/samimai-chat-error.log;
+
+
+    location /api/v1/ {
+
+        proxy_pass http://rag_backend;
+
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+
+        proxy_set_header X-Real-IP $remote_addr;
+
+        proxy_set_header X-Forwarded-For $remote_addr;
+
+        proxy_set_header X-Forwarded-Proto https;
+
+        proxy_set_header Authorization $http_authorization;
+
+        proxy_set_header Connection "";
+
+        proxy_connect_timeout 10s;
+
+        proxy_send_timeout 600s;
+
+        proxy_read_timeout 600s;
+
+        proxy_buffering off;
+
+        proxy_cache off;
+    }
+
+
+    location / {
+
+        try_files $uri $uri/ /index.html;
+
+        expires -1;
+    }
+}
+EOF
+
+
+Validate:
+
+sudo nginx -t
+
+sudo systemctl reload nginx
+******************************************
+# Step 11: Verify Deployment
+******************************************
+curl -I https://chat.samimai.in
+
+
+Expected:
+
+HTTP/1.1 200 OK
+Content-Type: text/html
+
+Verify JavaScript:
+
+curl -I https://chat.samimai.in/app.js
+
+
+Verify CSS:
+
+
+curl -I https://chat.samimai.in/style.css
+
+
+Verify backend authentication:
+
+
+curl -s https://chat.samimai.in/api/v1/auth/me
+
+
+Expected:
+
+
+{
+    "detail": "Authentication required"
+}
+**************************************
+# Step 12: Open Your Chatbot
+***************************************
+🌐 **https://chat.samimai.in**
+
+Login using your existing credentials:
+
+
+Username: user001
+Password: Your existing password
+
+
+### Test Cases
+
+| Test | Expected Behaviour |
+|---|---|
+| Login | Chat interface opens |
+| Hello | Greeting response |
+| LOS blinking red | Document-grounded answer |
+| What next? | Short-term memory used |
+| Remember conversation | Summary approval popup |
+| New conversation | New session generated |
+| Resume previous issue | Long-term memory recalled |
+| Saved memories | Previous issue summaries displayed |
+| Clear chat | Valkey conversation cleared |
+| Delete memories | PostgreSQL memories deleted |
+| Logout | Login page |
+
+The JWT is kept in React memory rather than browser local storage.
+Refreshing the browser requires reauthentication, after which the current session history can be restored.
+
+****************************************************
+# Step 13: Future Frontend Updates
+***************************************************
+Whenever you modify React or CSS:
+
+
+cd ~/agentic-rag/frontend
+
+docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  -e npm_config_cache=/tmp/npm \
+  -v "$PWD:/app" \
+  -w /app \
+  node:22-alpine \
+  sh -c "npm ci && npm run build"
+
+
+
+cp index.html style.css dist/
+
+sudo cp -r dist/. /var/www/samimai-chat/
+
+
+No FastAPI restart is required for frontend changes.
+
+
+****************************************
+# Final Deployment Architecture
+****************************************
+                        AWS Route 53
+                             │
+              ┌──────────────┴──────────────┐
+              ▼                             ▼
+       chat.samimai.in               api.samimai.in
+              │                             │
+              └──────────────┬──────────────┘
+                             ▼
+                     EC2 Elastic IP
+                             │
+                      NGINX HTTPS
+                             │
+            ┌────────────────┴────────────────┐
+            ▼                                 ▼
+       React Static UI                 Unix Domain Socket
+                                              │
+                                           FastAPI
+                                              │
+                                     JWT Authentication
+                                              │
+                                      Input Guardrails
+                                              │
+                                      LangGraph Agent
+                                              │
+                   ┌──────────────────────────┼─────────────┐
+                   ▼                          ▼             ▼
+              PostgreSQL                   Valkey         Ollama
+              + pgvector                Short-Term       Qwen3-4B
+              Long-Term                   Memory
+                Memory
+                   │
+              RAG Retrieval
+              BGE-M3
+              BGE Reranker
+
+────────────────────── MONITORING ──────────────────────
+
+          Prometheus + Grafana + Node Exporter
+
+──────────────────── INFRASTRUCTURE ────────────────────
+
+            AWS EC2 m6i.xlarge + Ubuntu + EBS

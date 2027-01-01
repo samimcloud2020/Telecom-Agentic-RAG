@@ -1,0 +1,566 @@
+********************************************
+Phase-3.3.1-RAGAS-Evaluation-Using-Ollama
+Yes, let's integrate RAGAS, an open-source RAG evaluation framework, 
+alongside your existing evaluation system.
+********************************************
+
+We will reuse your existing evaluation dataset, generated answers and Ollama server.
+**************************************************
+
+No OpenAI API.
+No paid external LLM.
+No permanent additional server.
+No modification to existing production dependencies.
+************************************************
+1. Evaluation Architecture
+************************************************
+             Existing Evaluation Dataset
+                         │
+                         ▼
+               Existing RAG Pipeline
+                         │
+            ┌────────────┼────────────┐
+            ▼            ▼            ▼
+         Question     Retrieved     Generated
+                      Context        Answer
+            │            │            │
+            └────────────┼────────────┘
+                         ▼
+                  RAGAS Evaluator
+                         │
+                  Ollama Qwen3-4B
+                         │
+         ┌───────────────┼────────────────┐
+         ▼               ▼                ▼
+    Faithfulness    Context Recall   Context Precision
+                         │
+                  Factual Correctness
+                         │
+                         ▼
+                   Evaluation Report
+                   
+2. Existing Evaluation vs RAGAS
+Metric	Existing Evaluation	RAGAS
+Recall@5	✅	—
+Precision@5	✅	—
+MRR@5	✅	—
+Hit Rate	✅	—
+Faithfulness	Manual	✅ Automated
+Factual Correctness	Manual	✅ Automated
+Context Precision	ID-based	✅ Semantic
+Context Recall	ID-based	✅ Semantic
+Hallucination assessment	Manual	✅ Indirectly through faithfulness
+Response latency	✅	—
+Fallback accuracy	✅	—
+Recommendation: Keep both evaluation systems. They measure different aspects of quality.
+*************************************************
+Step 1: Verify Existing Evaluation Results
+*************************************************
+cd ~/agentic-rag
+
+ls -lh evaluation/reports/
+LATEST=$(ls -1dt evaluation/reports/*/ | head -1)
+
+cat "$LATEST/summary.json"
+Verify Ollama:
+
+docker exec rag-ollama ollama list
+We will reuse the existing results.json generated during Phase 3.3.
+
+If that file has not been generated yet, complete the existing evaluation runner first.
+*****************************************************
+Step 2: Create Isolated RAGAS Environment
+****************************************************
+#Your application uses Python 3.14.4. To avoid dependency conflicts, 
+#we will run RAGAS inside a separate, temporary Python 3.11 Docker environment.
+
+mkdir -p evaluation/ragas_eval
+nano evaluation/ragas_eval/Dockerfile
+Paste:
+
+FROM python:3.11-slim
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1
+ENV RAGAS_DO_NOT_TRACK=true
+ENV LANGCHAIN_TRACING_V2=false
+
+RUN pip install --no-cache-dir \
+    "ragas==0.2.15" \
+    "langchain-ollama==0.3.10" \
+    "langchain<1" \
+    "langchain-core<1" \
+    "langchain-community<0.4" \
+    "langchain-openai<1" \
+    "datasets<4"
+
+RUN pip check
+
+CMD ["python", "evaluate.py"]
+
+Build:
+
+docker build \
+-t samimai-ragas:1.0 \
+evaluation/ragas_eval/
+
+Verify:
+
+docker run --rm samimai-ragas:1.0 \
+python -c "import ragas; print(ragas.__version__)"
+
+Expected:
+
+0.2.15
+We are using a pinned RAGAS API version for this implementation rather than allowing automatic major-version changes.
+***********************************************
+Step 3: Understand RAGAS Dataset Format
+**********************************************
+RAGAS requires the following fields:
+
+{
+    "user_input": "Why is my LOS blinking red?",
+    "response": "Check the optical fiber cable connection.",
+    "retrieved_contexts": [
+        "If the LOS indicator is blinking red, verify the optical fiber cable connection."
+    ],
+    "reference": "Check the optical fiber cable connection."
+}
+
+
+Mapping with your existing evaluation report:
+
+RAGAS Field	Existing Field
+user_input	question
+response	actual_answer
+retrieved_contexts	retrieved_evidence
+reference	expected_answer
+No need to generate answers again for an initial evaluation.
+************************************************
+Step 4: Create RAGAS Evaluation Script
+*************************************************
+nano evaluation/ragas_eval/evaluate.py
+Paste:
+
+import os
+import json
+import asyncio
+import math
+
+from pathlib import Path
+from statistics import mean
+
+from langchain_ollama import ChatOllama
+
+from ragas import SingleTurnSample
+
+from ragas.llms import LangchainLLMWrapper
+
+from ragas.metrics import (
+    Faithfulness,
+    FactualCorrectness,
+    LLMContextPrecisionWithReference,
+    LLMContextRecall
+)
+
+from ragas.run_config import RunConfig
+
+
+REPORT_DIR = Path("/reports")
+
+MODEL = os.getenv(
+    "JUDGE_MODEL",
+    "qwen3:4b"
+)
+
+LIMIT = int(os.getenv("EVAL_LIMIT", "0"))
+
+
+# Local Ollama evaluator
+judge = ChatOllama(
+    model=MODEL,
+    base_url="http://127.0.0.1:11434",
+    temperature=0,
+    reasoning=False,
+    num_ctx=8192,
+    num_predict=1024,
+    num_thread=3,
+    keep_alive="15m"
+)
+
+
+llm = LangchainLLMWrapper(
+    judge,
+    run_config=RunConfig(
+        timeout=300,
+        max_retries=1,
+        max_workers=1
+    )
+)
+
+
+metrics = {
+    "faithfulness": Faithfulness(
+        llm=llm
+    ),
+
+    "factual_correctness": FactualCorrectness(
+        llm=llm
+    ),
+
+    "context_precision": LLMContextPrecisionWithReference(
+        llm=llm
+    ),
+
+    "context_recall": LLMContextRecall(
+        llm=llm
+    )
+}
+
+
+async def evaluate():
+
+    data = json.loads(
+        (REPORT_DIR / "results.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    eligible = [
+        row for row in data
+        if row.get("answerable") is True
+        and row.get("status") == "success"
+        and row.get("expected_answer")
+        and row.get("retrieved_evidence")
+    ]
+
+    if LIMIT:
+        eligible = eligible[:LIMIT]
+
+    if not eligible:
+        raise RuntimeError(
+            "No eligible successful answers found"
+        )
+
+    results = []
+
+    for index, item in enumerate(eligible, 1):
+
+        print("\n" + "=" * 55)
+
+        print(
+            f"Evaluating {index}/{len(eligible)}"
+        )
+
+        print("Question:", item["question"])
+
+        contexts = [
+            doc["content"]
+            for doc in item["retrieved_evidence"]
+        ]
+
+        sample = SingleTurnSample(
+            user_input=item["question"],
+            response=item["actual_answer"],
+            retrieved_contexts=contexts,
+            reference=item["expected_answer"]
+        )
+
+        row = {
+            "id": item["id"],
+            "question": item["question"],
+            "language": item["language"]
+        }
+
+        for name, metric in metrics.items():
+
+            print(f"Running {name}...")
+
+            try:
+
+                score = await asyncio.wait_for(
+                    metric.single_turn_ascore(sample),
+                    timeout=360
+                )
+
+                score = float(score)
+
+                if not math.isfinite(score):
+                    raise ValueError(
+                        "Invalid metric score"
+                    )
+
+                row[name] = round(score, 4)
+
+                print(f"{name}: {score:.4f}")
+
+            except Exception as error:
+
+                row[name] = None
+
+                print(
+                    f"{name} failed:",
+                    str(error)[:300]
+                )
+
+        results.append(row)
+
+        (REPORT_DIR / "ragas_results.json").write_text(
+            json.dumps(
+                results,
+                indent=2,
+                ensure_ascii=False
+            ),
+            encoding="utf-8"
+        )
+
+    summary = {
+        "judge_model": MODEL,
+        "total_original_questions": len(data),
+        "evaluated_questions": len(results),
+        "metrics": {}
+    }
+
+    print("\n" + "=" * 55)
+    print("RAGAS EVALUATION SUMMARY")
+    print("=" * 55)
+
+    for name in metrics:
+
+        scores = [
+            row[name]
+            for row in results
+            if row[name] is not None
+        ]
+
+        average = (
+            round(mean(scores), 4)
+            if scores else None
+        )
+
+        summary["metrics"][name] = {
+            "score": average,
+            "valid_scores": len(scores),
+            "failed_scores": len(results) - len(scores)
+        }
+
+        print(
+            f"{name:25} {average}"
+            f" ({len(scores)}/{len(results)})"
+        )
+
+    (REPORT_DIR / "ragas_summary.json").write_text(
+        json.dumps(
+            summary,
+            indent=2
+        ),
+        encoding="utf-8"
+    )
+
+
+if __name__ == "__main__":
+
+    asyncio.run(evaluate())
+***************************************************    
+Step 5: Test RAGAS With One Question
+***************************************************
+Since your EC2 is CPU-only, evaluate one question first.
+
+cd ~/agentic-rag
+
+LATEST=$(ls -1dt "$PWD"/evaluation/reports/*/ | head -1)
+
+docker run --rm \
+  --network host \
+  --memory=3g \
+  --cpus=1.5 \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -e EVAL_LIMIT=1 \
+  -e JUDGE_MODEL=qwen3:4b \
+  -v "$PWD/evaluation/ragas_eval/evaluate.py:/app/evaluate.py:ro" \
+  -v "$LATEST:/reports" \
+  samimai-ragas:1.0
+Expected Output
+Illustrative only:
+
+=======================================================
+Evaluating 1/1
+
+Question: Why is my LOS indicator blinking red?
+
+Running faithfulness...
+faithfulness: 1.0000
+
+Running factual_correctness...
+factual_correctness: 0.8000
+
+Running context_precision...
+context_precision: 1.0000
+
+Running context_recall...
+context_recall: 1.0000
+
+=======================================================
+RAGAS EVALUATION SUMMARY
+=======================================================
+
+faithfulness              1.0   (1/1)
+factual_correctness       0.8   (1/1)
+context_precision         1.0   (1/1)
+context_recall            1.0   (1/1)
+RAGAS makes multiple LLM calls per question. CPU evaluation will be considerably slower than ordinary chatbot inference.
+************************************************
+Step 6: Run Complete RAGAS Evaluation
+**************************************************
+After the single-question test succeeds:
+
+docker run --rm \
+  --network host \
+  --memory=3g \
+  --cpus=1.5 \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -e EVAL_LIMIT=0 \
+  -e JUDGE_MODEL=qwen3:4b \
+  -v "$PWD/evaluation/ragas_eval/evaluate.py:/app/evaluate.py:ro" \
+  -v "$LATEST:/reports" \
+  samimai-ragas:1.0
+
+EVAL_LIMIT=0 evaluates all eligible successful, answerable questions.
+
+Run during low traffic because your production chatbot and RAGAS share the same Ollama server. Monitor memory and CPU:
+
+docker stats
+free -h
+Unlike the previous evaluation runner, this implementation reuses existing answers and does not reload BGE-M3 or the reranker.
+***********************************************
+Step 7: Check Evaluation Results
+************************************************
+cat "$LATEST/ragas_summary.json"
+Example:
+
+{
+    "judge_model": "qwen3:4b",
+    "total_original_questions": 10,
+    "evaluated_questions": 5,
+    "metrics": {
+        "faithfulness": {
+            "score": 0.92,
+            "valid_scores": 5,
+            "failed_scores": 0
+        },
+        "factual_correctness": {
+            "score": 0.87,
+            "valid_scores": 5,
+            "failed_scores": 0
+        },
+        "context_precision": {
+            "score": 0.90,
+            "valid_scores": 5,
+            "failed_scores": 0
+        },
+        "context_recall": {
+            "score": 0.95,
+            "valid_scores": 5,
+            "failed_scores": 0
+        }
+    }
+}
+These are sample values, not measured results from your EC2.
+*****************************************************
+Step 8: Understanding RAGAS Scores
+*******************************************************
+8.1 Faithfulness
+Does the generated answer contain claims supported by retrieved evidence?
+
+Context:
+Check the optical fiber cable.
+
+Answer:
+Check the optical fiber cable.
+
+Desired Faithfulness: 1.0
+Context:
+Check the optical fiber cable.
+
+Answer:
+Check the optical fiber cable and pay ₹500
+for router replacement.
+Faithfulness should decrease because the ₹500 claim is unsupported.
+
+8.2 Factual Correctness
+Does the generated answer match the facts in the reference answer?
+
+Reference:
+Restart the ONT and check the PON indicator.
+
+Answer:
+Restart the ONT.
+The score should reflect the missing PON verification step.
+
+8.3 Context Precision
+Are relevant retrieved documents ranked above irrelevant documents?
+
+Rank 1: Relevant
+Rank 2: Relevant
+Rank 3: Irrelevant
+Rank 4: Irrelevant
+This should generally score better than ranking irrelevant documents first.
+
+8.4 Context Recall
+Does the retrieved context contain the necessary evidence to answer the reference question?
+
+Reference:
+1. Restart ONT
+2. Check PON indicator
+
+Retrieved Context:
+Restart ONT.
+Context recall should decrease because the second fact is missing.
+
+9. Recommended Score Targets
+Metric	Initial Target
+Faithfulness	≥ 0.90
+Factual Correctness	≥ 0.85
+Context Precision	≥ 0.80
+Context Recall	≥ 0.90
+Retrieval Recall@5	≥ 0.90
+MRR@5	≥ 0.80
+Fallback Accuracy	≥ 0.90
+Metric execution failures	0
+These are starting targets that should be calibrated against human-reviewed results.
+
+Important limitations
+Qwen3-4B can struggle with RAGAS structured evaluation prompts.
+Using the same model for generation and evaluation introduces self-evaluation bias.
+The existing results.json contains retrieved parent candidates before relevance filtering, so initial faithfulness scores measure support against that broader evidence pool rather than strictly the final prompt.
+Unsupported questions and fallbacks remain covered by your existing evaluation framework.
+Answer relevancy is deferred because its RAGAS implementation also requires an embedding evaluator.
+For more reliable future benchmarking, use a stronger independent evaluator and record the exact context supplied to the generation model.
+
+Updated Evaluation Structure
+evaluation/
+│
+├── datasets/
+│   └── ground_truth.json
+│
+├── metrics.py
+├── runner.py
+├── review.py
+│
+├── ragas_eval/
+│   ├── Dockerfile
+│   └── evaluate.py
+│
+└── reports/
+    └── <timestamp>/
+        ├── results.json
+        ├── summary.json
+        ├── report.csv
+        ├── human_review.json
+        ├── human_summary.json
+        ├── ragas_results.json
+        └── ragas_summary.json
+Final Evaluation Strategy

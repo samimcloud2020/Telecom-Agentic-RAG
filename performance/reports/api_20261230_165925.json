@@ -1,0 +1,62 @@
+{
+  "summary": {
+    "total_requests": 5,
+    "http_success": 5,
+    "http_errors": 0,
+    "success_rate_percent": 100.0,
+    "average_latency": 52.026,
+    "median_latency": 14.929,
+    "p95_latency": 177.729,
+    "maximum_latency": 177.729,
+    "agent_status": {
+      "fallback": 5
+    }
+  },
+  "results": [
+    {
+      "question": "What is FTTH?",
+      "http_status": 200,
+      "agent_status": "fallback",
+      "latency": 37.744,
+      "backend_latency": 37.72,
+      "retries": 1,
+      "citations": 0
+    },
+    {
+      "question": "Why is my LOS indicator blinking red?",
+      "http_status": 200,
+      "agent_status": "fallback",
+      "latency": 177.729,
+      "backend_latency": 177.707,
+      "retries": 1,
+      "citations": 0
+    },
+    {
+      "question": "My internet connection is not working.",
+      "http_status": 200,
+      "agent_status": "fallback",
+      "latency": 14.862,
+      "backend_latency": 14.841,
+      "retries": 1,
+      "citations": 0
+    },
+    {
+      "question": "How do I restart my ONT?",
+      "http_status": 200,
+      "agent_status": "fallback",
+      "latency": 14.929,
+      "backend_latency": 14.908,
+      "retries": 1,
+      "citations": 0
+    },
+    {
+      "question": "What should I do if the fiber connection fails?",
+      "http_status": 200,
+      "agent_status": "fallback",
+      "latency": 14.865,
+      "backend_latency": 14.844,
+      "retries": 1,
+      "citations": 0
+    }
+  ]
+}

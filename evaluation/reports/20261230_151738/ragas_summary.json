@@ -1,0 +1,27 @@
+{
+  "judge_model": "qwen3:4b",
+  "total_original_questions": 10,
+  "evaluated_questions": 1,
+  "metrics": {
+    "faithfulness": {
+      "score": null,
+      "valid_scores": 0,
+      "failed_scores": 1
+    },
+    "factual_correctness": {
+      "score": null,
+      "valid_scores": 0,
+      "failed_scores": 1
+    },
+    "context_precision": {
+      "score": 1.0,
+      "valid_scores": 1,
+      "failed_scores": 0
+    },
+    "context_recall": {
+      "score": 1.0,
+      "valid_scores": 1,
+      "failed_scores": 0
+    }
+  }
+}

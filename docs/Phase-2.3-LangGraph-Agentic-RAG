@@ -1,0 +1,655 @@
+****************************************************
+Phase-2.3-LangGraph-Agentic-RAG
+Now we convert your existing standard RAG into Agentic RAG using LangGraph.
+*****************************************************
+
+We will reuse all existing modules without additional AI models or infrastructure.
+**********************************************************
+1. Architecture
+**********************************************************
+                    User Query
+                        │
+                        ▼
+                 LangGraph Agent
+                        │
+                        ▼
+                  Intent Router
+                 /      │       \
+                /       │        \
+          Greeting   Knowledge   Unclear
+              │         │           │
+           Direct       ▼        Clarify
+           Answer   RAG Service
+                        │
+                  Enough Context?
+                   /          \
+                 Yes           No
+                  │             │
+            Valid Answer   Retry Count < 1?
+                  │          /         \
+                  │        Yes          No
+                  │         │            │
+                  │    Query Rewrite   Fallback
+                  │     (Qwen3-4B)       │
+                  │         │            │
+                  │    RAG Service       │
+                  │         │            │
+                  └─────────┴────────────┘
+                            │
+                       Final Answer
+--------------------
+Design decisions
+---------------------
+Single LangGraph agent.
+Rule-based intent routing for simple greetings to reduce CPU latency.
+Qwen3-4B for query rewriting and generation.
+Maximum one retrieval retry.
+Existing citation validation.
+No additional LLM.
+*******************************************
+Step 1: Install LangGraph
+*******************************************
+cd ~/agentic-rag
+
+source .venv/bin/activate
+
+pip install langgraph
+Verify:
+
+python -c "from langgraph.graph import StateGraph; print('LangGraph OK')"
+pip check
+**************************************************
+Step 2: Create Agent Module
+*************************************************
+mkdir -p agent
+
+touch agent/__init__.py
+*************************************************
+Step 3: Define Agent State
+************************************************
+#LangGraph maintains this state during each request.
+
+cat > agent/state.py <<'EOF'
+from typing import TypedDict
+
+
+class AgentState(TypedDict, total=False):
+
+    original_query: str
+    current_query: str
+    access_group: str
+
+    intent: str
+    retry_count: int
+
+    result: dict
+    answer: str
+    sources: list
+
+    status: str
+    execution_path: list[str]
+EOF
+***************************************************
+Step 4: Create Intent Router
+***************************************************
+cat > agent/router.py <<'EOF'
+import re
+
+
+GREETINGS = {
+    "hi",
+    "hello",
+    "hey",
+    "good morning",
+    "good evening",
+    "good afternoon",
+    "namaste",
+    "नमस्ते"
+}
+
+THANKS = {
+    "thanks",
+    "thank you",
+    "धन्यवाद"
+}
+
+UNCLEAR = {
+    "",
+    "help",
+    "problem",
+    "issue",
+    "support",
+    "please help"
+}
+
+
+def classify_intent(query):
+
+    text = query.lower().strip()
+
+    text = re.sub(r"[!?.,।]+$", "", text).strip()
+
+    if text in GREETINGS:
+        return "greeting"
+
+    if text in THANKS:
+        return "thanks"
+
+    if text in UNCLEAR:
+        return "clarify"
+
+    return "knowledge"
+EOF
+
+#This avoids unnecessary LLM calls for simple conversation.
+*****************************************************
+Step 5: Create Query Rewriter
+*****************************************************
+#When retrieval fails, Qwen3-4B rewrites the query once.
+
+cat > agent/rewriter.py <<'EOF'
+from llm.client import generate_response
+
+
+REWRITE_PROMPT = """
+You are a search query rewriting assistant for
+a BSNL FTTH technical support knowledge base.
+
+Rules:
+1. Rewrite the question for document retrieval.
+2. Preserve the original meaning.
+3. Preserve important numbers and technical terms.
+4. Do not invent technical details or customer data.
+5. Do not answer the question.
+6. Do not change unrelated questions into FTTH questions.
+7. Return only the rewritten search query.
+8. Keep the query under 40 words.
+"""
+
+
+def rewrite_query(query):
+
+    rewritten = generate_response(
+        user_prompt=query,
+        system_prompt=REWRITE_PROMPT,
+        temperature=0.0,
+        max_tokens=100
+    )
+
+    rewritten = rewritten.strip().strip('"')
+
+    if not rewritten or len(rewritten) > 400:
+        return query
+
+    return rewritten
+EOF
+
+
+Example
+Original:
+My wifi is showing a red light and not working.
+
+Rewritten:
+FTTH router red indicator light internet connectivity
+failure troubleshooting.
+****************************************************************
+Step 6: Small Modification to Existing RAG Service
+***************************************************************
+#The rewritten question should be used for retrieval, 
+#while the original question should be used for final answer generation.
+
+#Back up your existing file:
+
+cp rag/service.py rag/service.py.bak
+#Apply modification:
+
+sed -i \
+'s/def ask_rag(query, access_group, retry_count=0):/def ask_rag(query, access_group, retry_count=0, original_query=None):/' \
+rag/service.py
+sed -i '/prompt = build_prompt(/,/)/ s/query=query,/query=original_query or query,/' rag/service.py
+
+Verify:
+
+grep -n "original_query" rag/service.py
+
+#Expected:
+
+def ask_rag(query, access_group, retry_count=0, original_query=None):
+query=original_query or query,
+*****************************************************************
+Step 7: Create Agent Nodes
+****************************************************************
+
+cat > agent/nodes.py <<'EOF'
+from agent.state import AgentState
+from agent.router import classify_intent
+from agent.rewriter import rewrite_query
+
+from rag.service import ask_rag
+from config.settings import MAX_RETRIEVAL_RETRIES
+
+
+def intent_node(state: AgentState):
+
+    intent = classify_intent(state["original_query"])
+
+    return {
+        "intent": intent,
+        "execution_path": ["intent_router"]
+    }
+
+
+def conversation_node(state: AgentState):
+
+    if state["intent"] == "thanks":
+
+        answer = "You're welcome. Happy to help!"
+
+    else:
+
+        answer = (
+            "Hello! I am your BSNL FTTH support assistant. "
+            "How can I help you today?"
+        )
+
+    return {
+        "answer": answer,
+        "sources": [],
+        "status": "success",
+        "execution_path": state["execution_path"] +
+                          ["conversation"]
+    }
+
+
+def clarification_node(state: AgentState):
+
+    return {
+        "answer": (
+            "Could you please describe your issue in "
+            "more detail, such as internet connectivity, "
+            "router lights, or billing?"
+        ),
+        "sources": [],
+        "status": "clarify",
+        "execution_path": state["execution_path"] +
+                          ["clarification"]
+    }
+
+
+def rag_node(state: AgentState):
+
+    result = ask_rag(
+        query=state["current_query"],
+        original_query=state["original_query"],
+        access_group=state["access_group"],
+        retry_count=state["retry_count"]
+    )
+
+    return {
+        "result": result,
+        "status": result["status"],
+        "execution_path": state["execution_path"] +
+                          ["rag_service"]
+    }
+
+
+def rewrite_node(state: AgentState):
+
+    rewritten = rewrite_query(
+        state["original_query"]
+    )
+
+    return {
+        "current_query": rewritten,
+        "retry_count": state["retry_count"] + 1,
+        "execution_path": state["execution_path"] +
+                          ["query_rewrite"]
+    }
+
+
+def answer_node(state: AgentState):
+
+    result = state["result"]
+
+    return {
+        "answer": result["answer"],
+        "sources": result["sources"],
+        "status": "success",
+        "execution_path": state["execution_path"] +
+                          ["final_answer"]
+    }
+
+
+def fallback_node(state: AgentState):
+
+    return {
+        "answer": (
+            "I could not find sufficient information "
+            "in the available knowledge base. Please "
+            "provide more details or contact customer support."
+        ),
+        "sources": [],
+        "status": "fallback",
+        "execution_path": state["execution_path"] +
+                          ["fallback"]
+    }
+
+
+def route_intent(state: AgentState):
+
+    if state["intent"] in {"greeting", "thanks"}:
+        return "conversation"
+
+    if state["intent"] == "clarify":
+        return "clarify"
+
+    return "rag"
+
+
+def route_after_rag(state: AgentState):
+
+    result = state["result"]
+
+    if result["status"] == "success":
+        return "answer"
+
+    insufficient = (
+        result["status"] == "rewrite"
+        or result.get("validation") == "insufficient_context"
+    )
+
+    if (
+        insufficient
+        and state["retry_count"] < MAX_RETRIEVAL_RETRIES
+    ):
+        return "rewrite"
+
+    return "fallback"
+EOF
+************************************************************
+Step 8: Create LangGraph Workflow
+This is the main agent orchestration layer.
+*************************************************************
+
+cat > agent/graph.py <<'EOF'
+from langgraph.graph import StateGraph, START, END
+
+from agent.state import AgentState
+
+from agent.nodes import (
+    intent_node,
+    conversation_node,
+    clarification_node,
+    rag_node,
+    rewrite_node,
+    answer_node,
+    fallback_node,
+    route_intent,
+    route_after_rag
+)
+
+
+def build_graph():
+
+    graph = StateGraph(AgentState)
+
+    # Register nodes
+    graph.add_node("intent_router", intent_node)
+    graph.add_node("conversation", conversation_node)
+    graph.add_node("clarify", clarification_node)
+    graph.add_node("rag", rag_node)
+    graph.add_node("rewrite", rewrite_node)
+    graph.add_node("answer", answer_node)
+    graph.add_node("fallback", fallback_node)
+
+    # Entry point
+    graph.add_edge(START, "intent_router")
+
+    # Intent routing
+    graph.add_conditional_edges(
+        "intent_router",
+        route_intent,
+        {
+            "conversation": "conversation",
+            "clarify": "clarify",
+            "rag": "rag"
+        }
+    )
+
+    # Retrieval decisions
+    graph.add_conditional_edges(
+        "rag",
+        route_after_rag,
+        {
+            "answer": "answer",
+            "rewrite": "rewrite",
+            "fallback": "fallback"
+        }
+    )
+
+    # Retry loop
+    graph.add_edge("rewrite", "rag")
+
+    # Exit points
+    graph.add_edge("conversation", END)
+    graph.add_edge("clarify", END)
+    graph.add_edge("answer", END)
+    graph.add_edge("fallback", END)
+
+    return graph.compile()
+
+
+agent_graph = build_graph()
+EOF
+*******************************************************
+Step 9: Create Agent Service
+This will become the single entry point for FastAPI and memory integration later.
+*******************************************************
+
+cat > agent/service.py <<'EOF'
+import time
+
+from agent.graph import agent_graph
+
+
+def run_agent(query, access_group):
+
+    start = time.perf_counter()
+
+    query = query.strip()
+
+    initial_state = {
+        "original_query": query,
+        "current_query": query,
+        "access_group": access_group,
+        "retry_count": 0,
+        "sources": [],
+        "execution_path": []
+    }
+
+    result = agent_graph.invoke(
+        initial_state,
+        config={"recursion_limit": 12}
+    )
+
+    return {
+        "query": result["original_query"],
+        "final_query": result["current_query"],
+        "intent": result["intent"],
+        "answer": result["answer"],
+        "sources": result.get("sources", []),
+        "status": result["status"],
+        "retry_count": result["retry_count"],
+        "execution_path": result["execution_path"],
+        "best_score": result.get(
+            "result", {}
+        ).get("best_score"),
+        "latency": round(
+            time.perf_counter() - start, 3
+        )
+    }
+EOF
+*****************************************************
+Step 10: Create Agent Chat Interface
+*****************************************************
+cat > agent/chat.py <<'EOF'
+from agent.service import run_agent
+
+
+def main():
+
+    print("=" * 60)
+    print("BSNL FTTH - AGENTIC RAG CHATBOT")
+    print("LangGraph + Ollama + Qwen3-4B")
+    print("Type exit to quit")
+    print("=" * 60)
+
+    while True:
+
+        query = input("\nUser: ").strip()
+
+        if query.lower() in {"exit", "quit"}:
+            break
+
+        try:
+
+            result = run_agent(
+                query=query,
+                access_group="internal"
+            )
+
+            print("\nAssistant:")
+            print(result["answer"])
+
+            if result["sources"]:
+
+                print("\nSources:")
+
+                for source in result["sources"]:
+                    print(
+                        f"[{source['citation']}] "
+                        f"{source['source']}"
+                    )
+
+            print("\n" + "-" * 55)
+
+            print("Intent:", result["intent"])
+            print("Status:", result["status"])
+            print("Retries:", result["retry_count"])
+            print("Score:", result["best_score"])
+
+            if result["retry_count"]:
+
+                print(
+                    "Rewritten Query:",
+                    result["final_query"]
+                )
+
+            print(
+                "Execution Path:",
+                " -> ".join(result["execution_path"])
+            )
+
+            print("Latency:", result["latency"], "seconds")
+
+            print("-" * 55)
+
+        except Exception as error:
+
+            print("Error:", error)
+
+
+if __name__ == "__main__":
+    main()
+EOF
+********************************************************
+Step 11: Verify and Execute
+********************************************************
+python -m compileall -q agent rag
+python -m agent.chat
+********************************************************
+Step 12: Test Agentic Behaviour
+******************************************************
+Test 1 — Greeting
+User: Hello
+
+Assistant:
+Hello! I am your BSNL FTTH support assistant.
+How can I help you today?
+
+Intent: greeting
+Status: success
+Retries: 0
+Execution Path: intent_router -> conversation
+No embedding, retrieval or LLM call required.
+
+Test 2 — Knowledge Query
+User: Why is my LOS light blinking red?
+
+Assistant:
+Verify the optical fiber cable connection. [S1]
+
+Sources:
+[S1] test.txt
+
+Intent: knowledge
+Status: success
+Retries: 0
+
+Execution Path:
+intent_router -> rag_service -> final_answer
+
+Test 3 — Unclear Query
+User: Help
+
+Assistant:
+Could you please describe your issue in more detail,
+such as internet connectivity, router lights, or billing?
+
+Intent: clarify
+Status: clarify
+
+Execution Path:
+intent_router -> clarification
+
+Test 4 — Irrelevant Query
+User: How to cook chicken biryani?
+#when retrieval correctly rejects unrelated evidence:
+
+Status: fallback
+Retries: 1
+
+Execution Path:
+intent_router
+ -> rag_service
+ -> query_rewrite
+ -> rag_service
+ -> fallback
+ 
+Test 5 — Query Rewrite Success
+User: My fiber box is showing red colour.
+#If the first retrieval fails but rewritten retrieval succeeds:
+
+Status: success
+Retries: 1
+
+Execution Path:
+intent_router
+ -> rag_service
+ -> query_rewrite
+ -> rag_service
+ -> final_answer
+*******************************************************
+Step 13: Visualize Actual LangGraph Architecture
+********************************************************
+python - <<'PY'
+from agent.graph import agent_graph
+
+diagram = agent_graph.get_graph().draw_mermaid()
+
+print(diagram)
+
+with open("agent/architecture.mmd", "w") as file:
+    file.write(diagram)
+PY
+********************************************************

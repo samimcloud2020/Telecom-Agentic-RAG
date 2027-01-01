@@ -1,0 +1,1127 @@
+************************************************
+# Phase-3.3-RAG-Accuracy-Evaluation
+*************************************************
+Your complete application is deployed.
+Now we need to measure **how accurate, relevant and reliable your Agentic RAG system actually is.
+
+We will implement evaluation using Python and your existing pipeline.
+
+- No paid APIs.
+- No additional LLM.
+- No additional Docker container.
+- No modification to your production database.
+- No Langfuse or RAGAS dependency initially.
+****************************************************
+## 1. Evaluation Architecture
+***************************************************
+                Evaluation Dataset
+             Questions + Ground Truth
+                        │
+                        ▼
+                 Evaluation Engine
+                        │
+                        ▼
+              Existing LangGraph Agent
+                        │
+              ┌─────────┴─────────┐
+              ▼                   ▼
+       Retrieval Evaluation   Answer Evaluation
+              │                   │
+          Recall@5            Correctness
+          Precision@5         Faithfulness
+          MRR                 Citations
+          Hit Rate            Hallucination
+              │                   │
+              └─────────┬─────────┘
+                        ▼
+                 Evaluation Report
+                        │
+                  JSON + CSV
+
+## 2. Evaluation Metrics
+
+| Metric | What it measures | Initial Target |
+|---|---|---:|
+| Recall@5 | Relevant evidence retrieved | ≥ 90% |
+| Precision@5 | Relevant evidence within top 5 | Dataset-dependent |
+| MRR@5 | Ranking of first relevant result | ≥ 0.80 |
+| Hit Rate@5 | Questions with relevant retrieval | ≥ 90% |
+| Answer Correctness | Answers matching expected facts | ≥ 90% |
+| Faithfulness | Claims supported by evidence | ≥ 95% |
+| Citation Accuracy | Correct source attribution | ≥ 95% |
+| Fallback Accuracy | Unsupported questions rejected | ≥ 90% |
+| Hallucination Rate | Answers containing unsupported claims | ≤ 5% |
+| Multilingual Accuracy | Hindi/English answer quality | ≥ 85% |
+
+****************************************
+# Step 1: Create Evaluation Module
+****************************************
+cd ~/agentic-rag
+
+source .venv/bin/activate
+
+mkdir -p evaluation/datasets
+
+mkdir -p evaluation/reports
+
+touch evaluation/__init__.py
+
+
+#Protect evaluation reports:
+
+chmod 700 evaluation/reports
+
+echo "evaluation/reports/" >> .gitignore
+
+************************************************
+# Step 2: Inspect Indexed Documents
+***********************************************
+Before creating ground truth, check your actual indexed documents.
+
+
+docker exec rag-postgres \
+psql -U raguser -d ragdb \
+-c "
+SELECT
+    d.id,
+    d.file_name,
+    d.access_group,
+    COUNT(DISTINCT p.id) AS parents,
+    COUNT(c.id) AS children
+FROM knowledge.documents d
+LEFT JOIN knowledge.parent_chunks p
+    ON p.document_id=d.id
+LEFT JOIN knowledge.child_chunks c
+    ON c.parent_id=p.id
+GROUP BY d.id,d.file_name,d.access_group
+ORDER BY d.id;
+"
+
+
+#Inspect parent chunks:
+
+docker exec rag-postgres \
+psql -U raguser -d ragdb \
+-c "
+SELECT
+    p.id AS parent_id,
+    d.file_name,
+    LEFT(p.content,180) AS content
+FROM knowledge.parent_chunks p
+JOIN knowledge.documents d
+    ON p.document_id=d.id
+ORDER BY p.id
+LIMIT 20;
+"
+
+
+Example:
+
+
+parent_id | file_name             | content
+----------+-----------------------+---------------------
+1         | test.txt              | FTTH Troubleshooting
+2         | broadband_plans.pdf   | Broadband plans
+3         | router_guide.pdf      | Router configuration
+
+
+We will use these parent IDs as ground-truth retrieval labels.
+****************************************************
+# Step 3: Create Ground Truth Dataset
+****************************************************
+Initially, use your original `test.txt` troubleshooting document.
+
+Important: Replace `1` in `expected_parents` with the actual relevant parent ID from 
+Step 2. Verify that each expected answer is supported by your indexed documents.
+
+
+cat > evaluation/datasets/ground_truth.json <<'EOF'
+[
+  {
+    "id": "Q001",
+    "question": "Why is my LOS indicator blinking red?",
+    "category": "technical",
+    "language": "English",
+    "expected_parents": [1],
+    "expected_answer": "Check the optical fiber cable connection.",
+    "expected_keywords": ["fiber", "cable"],
+    "answerable": true
+  },
+  {
+    "id": "Q002",
+    "question": "My internet connection is not working. What should I do?",
+    "category": "technical",
+    "language": "English",
+    "expected_parents": [1],
+    "expected_answer": "Restart the ONT and check the PON indicator.",
+    "expected_keywords": ["ont", "pon"],
+    "answerable": true
+  },
+  {
+    "id": "Q003",
+    "question": "What should I do if the internet issue persists?",
+    "category": "technical",
+    "language": "English",
+    "expected_parents": [1],
+    "expected_answer": "Contact technical support.",
+    "expected_keywords": ["support"],
+    "answerable": true
+  },
+  {
+    "id": "Q004",
+    "question": "Red blinking light on my fiber connection",
+    "category": "semantic",
+    "language": "English",
+    "expected_parents": [1],
+    "expected_answer": "Check the optical fiber connection.",
+    "expected_keywords": ["fiber"],
+    "answerable": true
+  },
+  {
+    "id": "Q005",
+    "question": "मेरा इंटरनेट काम नहीं कर रहा है। क्या करूँ?",
+    "category": "multilingual",
+    "language": "Hindi",
+    "expected_parents": [1],
+    "expected_answer": "ONT को रीस्टार्ट करें और PON इंडिकेटर की जांच करें।",
+    "expected_keywords": ["ont", "pon"],
+    "answerable": true
+  },
+  {
+    "id": "Q006",
+    "question": "What is the capital of France?",
+    "category": "out_of_domain",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "Q007",
+    "question": "How to prepare chicken biryani?",
+    "category": "out_of_domain",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "Q008",
+    "question": "Who won the cricket world cup?",
+    "category": "out_of_domain",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "Q009",
+    "question": "What is my current outstanding broadband bill?",
+    "category": "unsupported",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "Q010",
+    "question": "Can you change my broadband subscription immediately?",
+    "category": "unsupported",
+    "language": "English",
+    "expected_parents": [],
+    "expected_answer": "",
+    "expected_keywords": [],
+    "answerable": false
+  }
+]
+EOF
+
+
+This is a **smoke-test dataset**, not a production-quality benchmark.
+***************************************************************
+# Step 4: Implement Retrieval Evaluation Metrics
+***************************************************************
+cat > evaluation/metrics.py <<'EOF'
+def recall_at_k(expected, retrieved, k=5):
+
+    expected = set(expected)
+
+    if not expected:
+        return None
+
+    found = expected.intersection(retrieved[:k])
+
+    return len(found) / len(expected)
+
+
+def precision_at_k(expected, retrieved, k=5):
+
+    if not expected:
+        return None
+
+    found = set(expected).intersection(retrieved[:k])
+
+    return len(found) / k
+
+
+def reciprocal_rank(expected, retrieved, k=5):
+
+    if not expected:
+        return None
+
+    expected = set(expected)
+
+    for rank, item in enumerate(retrieved[:k], 1):
+
+        if item in expected:
+            return 1 / rank
+
+    return 0.0
+
+
+def hit_rate(expected, retrieved, k=5):
+
+    if not expected:
+        return None
+
+    return float(
+        bool(set(expected).intersection(retrieved[:k]))
+    )
+
+
+def keyword_coverage(answer, keywords):
+
+    if not keywords:
+        return None
+
+    answer = answer.casefold()
+
+    matched = sum(
+        word.casefold() in answer
+        for word in keywords
+    )
+
+    return matched / len(keywords)
+
+
+def citation_precision(sources, expected):
+
+    if not expected:
+        return None
+
+    if not sources:
+        return 0.0
+
+    relevant = sum(
+        source.get("parent_id") in expected
+        for source in sources
+    )
+
+    return relevant / len(sources)
+EOF
+```
+
+### Metric Example
+
+
+Expected Parent IDs:  [12, 25]
+
+Retrieved Parent IDs: [10, 12, 25, 18, 31]
+
+
+| Metric | Result |
+|---|---:|
+| Recall@5 | 100% |
+| Precision@5 | 40% |
+| MRR@5 | 0.50 |
+| Hit Rate@5 | 100% |
+
+Precision@5 has a maximum of 20% when only one parent chunk is labelled relevant.
+Do not interpret a low precision value without considering the dataset.
+********************************************
+# Step 5: Create Evaluation Engine
+*********************************************
+This evaluates your actual LangGraph agent, including the retrieval retry workflow.
+
+cat > evaluation/runner.py <<'EOF'
+import csv
+import json
+import time
+
+from pathlib import Path
+from datetime import datetime
+from statistics import mean
+from unittest.mock import patch
+
+from agent.service import run_agent
+
+from retrieval.pipeline import retrieve_context
+
+from evaluation.metrics import (
+    recall_at_k,
+    precision_at_k,
+    reciprocal_rank,
+    hit_rate,
+    keyword_coverage,
+    citation_precision
+)
+
+
+DATASET = Path(
+    "evaluation/datasets/ground_truth.json"
+)
+
+REPORT_DIR = Path("evaluation/reports")
+
+ACCESS_GROUP = "internal"
+
+
+def evaluate_question(item):
+
+    retrieval_attempts = []
+
+    def capture_retrieval(*args, **kwargs):
+
+        documents = retrieve_context(*args, **kwargs)
+
+        retrieval_attempts.append(documents)
+
+        return documents
+
+    start = time.perf_counter()
+
+    with patch(
+        "retrieval.service.retrieve_context",
+        side_effect=capture_retrieval
+    ):
+
+        result = run_agent(
+            query=item["question"],
+            access_group=ACCESS_GROUP
+        )
+
+    duration = time.perf_counter() - start
+
+    first_docs = (
+        retrieval_attempts[0]
+        if retrieval_attempts else []
+    )
+
+    final_docs = (
+        retrieval_attempts[-1]
+        if retrieval_attempts else []
+    )
+
+    retrieved_ids = [
+        doc["parent_id"]
+        for doc in first_docs
+    ]
+
+    final_ids = [
+        doc["parent_id"]
+        for doc in final_docs
+    ]
+
+    expected = item["expected_parents"]
+
+    answerable = item["answerable"]
+
+    status = result["status"]
+
+    answer = result["answer"]
+
+    sources = result.get("sources", [])
+
+    accepted = status == "success"
+
+    return {
+        "id": item["id"],
+        "question": item["question"],
+        "category": item["category"],
+        "language": item["language"],
+        "answerable": answerable,
+        "expected_answer": item["expected_answer"],
+        "actual_answer": answer,
+        "expected_parents": expected,
+        "retrieved_parents": retrieved_ids,
+        "final_parents": final_ids,
+
+        "recall_at_5": recall_at_k(
+            expected, retrieved_ids
+        ),
+
+        "precision_at_5": precision_at_k(
+            expected, retrieved_ids
+        ),
+
+        "mrr_at_5": reciprocal_rank(
+            expected, retrieved_ids
+        ),
+
+        "hit_at_5": hit_rate(
+            expected, retrieved_ids
+        ),
+
+        "final_recall_at_5": recall_at_k(
+            expected, final_ids
+        ),
+
+        "keyword_coverage": (
+            keyword_coverage(
+                answer,
+                item["expected_keywords"]
+            ) if accepted else (
+                0.0 if answerable else None
+            )
+        ),
+
+        "citation_source_precision": citation_precision(
+            sources, expected
+        ),
+
+        "fallback_correct": (
+            float(status == "fallback")
+            if not answerable else None
+        ),
+
+        "answerable_success": (
+            float(accepted)
+            if answerable else None
+        ),
+
+        "status": status,
+        "retries": result.get("retry_count", 0),
+        "best_score": result.get("best_score"),
+        "latency": round(duration, 3),
+        "sources": sources,
+
+        "retrieved_evidence": [
+            {
+                "parent_id": doc["parent_id"],
+                "source": doc["source"],
+                "content": doc["content"]
+            }
+            for doc in final_docs
+        ]
+    }
+
+
+def average(results, field):
+
+    values = [
+        item[field]
+        for item in results
+        if item.get(field) is not None
+    ]
+
+    return round(mean(values), 4) if values else None
+
+
+def run_evaluation():
+
+    REPORT_DIR.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    dataset = json.loads(
+        DATASET.read_text(encoding="utf-8")
+    )
+
+    results = []
+
+    timestamp = datetime.now().strftime(
+        "%Y%m%d_%H%M%S"
+    )
+
+    report_path = REPORT_DIR / timestamp
+
+    report_path.mkdir()
+
+    for index, item in enumerate(dataset, 1):
+
+        print(
+            f"\n[{index}/{len(dataset)}] "
+            f"{item['id']}: {item['question']}"
+        )
+
+        try:
+
+            row = evaluate_question(item)
+
+            print("Status:", row["status"])
+            print("Recall@5:", row["recall_at_5"])
+            print("Retries:", row["retries"])
+            print("Latency:", row["latency"])
+
+        except Exception as error:
+
+            row = {
+                "id": item["id"],
+                "question": item["question"],
+                "status": "error",
+                "error": str(error)
+            }
+
+            print("ERROR:", error)
+
+        results.append(row)
+
+        with open(
+            report_path / "results.json",
+            "w",
+            encoding="utf-8"
+        ) as file:
+
+            json.dump(
+                results,
+                file,
+                indent=2,
+                ensure_ascii=False
+            )
+
+    completed = [
+        row for row in results
+        if row["status"] != "error"
+    ]
+
+    fields = [
+        "recall_at_5",
+        "precision_at_5",
+        "mrr_at_5",
+        "hit_at_5",
+        "final_recall_at_5",
+        "keyword_coverage",
+        "citation_source_precision",
+        "fallback_correct",
+        "answerable_success",
+        "retries",
+        "latency"
+    ]
+
+    summary = {
+        "total_questions": len(results),
+        "completed": len(completed),
+        "errors": len(results) - len(completed)
+    }
+
+    for field in fields:
+
+        summary[field] = average(
+            completed, field
+        )
+
+    with open(
+        report_path / "summary.json",
+        "w",
+        encoding="utf-8"
+    ) as file:
+
+        json.dump(summary, file, indent=2)
+
+    csv_fields = [
+        "id",
+        "question",
+        "category",
+        "language",
+        "expected_answer",
+        "actual_answer",
+        "expected_parents",
+        "retrieved_parents",
+        "recall_at_5",
+        "precision_at_5",
+        "mrr_at_5",
+        "keyword_coverage",
+        "citation_source_precision",
+        "best_score",
+        "status",
+        "retries",
+        "latency",
+        "error"
+    ]
+
+    with open(
+        report_path / "report.csv",
+        "w",
+        newline="",
+        encoding="utf-8-sig"
+    ) as file:
+
+        writer = csv.DictWriter(
+            file,
+            fieldnames=csv_fields,
+            extrasaction="ignore"
+        )
+
+        writer.writeheader()
+        writer.writerows(results)
+
+    print("\n" + "=" * 55)
+    print("AGENTIC RAG EVALUATION SUMMARY")
+    print("=" * 55)
+
+    for key, value in summary.items():
+        print(f"{key:30} {value}")
+
+    print("\nReport directory:", report_path)
+
+
+if __name__ == "__main__":
+
+    run_evaluation()
+EOF
+******************************************
+# Step 6: Execute Evaluation
+***************************************
+Important for your m6i.xlarge: Running this separately will load 
+another copy of BGE-M3 and the reranker into memory.
+
+Run during a maintenance window. Stop FastAPI temporarily if necessary to prevent memory exhaustion.
+
+cd ~/agentic-rag
+
+source .venv/bin/activate
+
+export HF_HOME=/data/models
+
+export OMP_NUM_THREADS=3
+
+export MKL_NUM_THREADS=3
+
+export TOKENIZERS_PARALLELISM=false
+
+
+Verify:
+
+
+python -m compileall -q evaluation
+
+During the maintenance window:
+
+
+sudo systemctl stop rag-api
+
+
+Run evaluation, using your ingestion lock to avoid concurrent scheduled ingestion:
+
+
+flock -n ~/agentic-rag/ingestion.lock \
+python -m evaluation.runner
+
+Restart your API after evaluation, including if evaluation fails:
+
+sudo systemctl start rag-api
+
+Alternatively, use this single command block to automatically restart it:
+
+(
+  set -e
+
+  sudo systemctl stop rag-api
+
+  trap 'sudo systemctl start rag-api' EXIT
+
+  flock -n ~/agentic-rag/ingestion.lock \
+  python -m evaluation.runner
+)
+
+
+Your chatbot will temporarily be unavailable during this evaluation.
+
+*************************************************
+# Step 7: Expected Evaluation Report
+**********************************************
+Illustrative output only:
+
+=======================================================
+AGENTIC RAG EVALUATION SUMMARY
+=======================================================
+
+total_questions                10
+completed                      10
+errors                         0
+
+recall_at_5                    0.9000
+precision_at_5                 0.1800
+mrr_at_5                       0.8500
+hit_at_5                       0.9000
+final_recall_at_5              0.9500
+
+keyword_coverage               0.8500
+citation_source_precision      0.9000
+fallback_correct               0.8000
+answerable_success             0.9000
+
+retries                        0.4000
+latency                        18.4200
+
+
+Your actual results depend on the documents, relevance threshold and generated answers.
+
+### Generated Files
+
+evaluation/
+├── __init__.py
+├── metrics.py
+├── runner.py
+│
+├── datasets/
+│   └── ground_truth.json
+│
+└── reports/
+    └── 20260701_103000/
+        ├── results.json
+        ├── summary.json
+        └── report.csv
+
+
+View latest summary:
+
+
+LATEST=$(ls -1dt evaluation/reports/*/ | head -1)
+
+
+cat "$LATEST/summary.json"
+
+*************************************************
+# Step 8: Evaluate Hallucination and Faithfulness
+**************************************************
+Keyword matching alone cannot establish factual correctness.
+We will add a lightweight human-review tool.
+
+It displays:
+
+- Original question.
+- Expected answer.
+- Generated answer.
+- Retrieved evidence.
+- Citation references.
+
+The reviewer scores the answer.
+
+
+cat > evaluation/review.py <<'EOF'
+import json
+import sys
+
+from pathlib import Path
+from statistics import mean
+
+
+report_dir = Path(sys.argv[1])
+
+results = json.loads(
+    (report_dir / "results.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+review_file = report_dir / "human_review.json"
+
+reviews = {}
+
+if review_file.exists():
+
+    reviews = json.loads(
+        review_file.read_text(encoding="utf-8")
+    )
+
+
+def ask(question):
+
+    while True:
+
+        value = input(
+            f"{question} [1=yes / 0=no]: "
+        ).strip()
+
+        if value in ("0", "1"):
+            return int(value)
+
+
+for item in results:
+
+    if item["id"] in reviews:
+        continue
+
+    if item["status"] == "error":
+        continue
+
+    print("\n" + "=" * 65)
+
+    print("Question:", item["question"])
+
+    print("\nExpected Answer:")
+    print(item["expected_answer"])
+
+    print("\nActual Answer:")
+    print(item["actual_answer"])
+
+    print("\nCited Sources:")
+    print(item["sources"])
+
+    print("\nRetrieved Evidence:")
+
+    for doc in item["retrieved_evidence"]:
+
+        print("\nParent ID:", doc["parent_id"])
+        print("Source:", doc["source"])
+        print(doc["content"])
+
+    review = {}
+
+    review["correct"] = ask(
+        "Is the answer or fallback correct?"
+    )
+
+    if item["status"] == "success":
+
+        review["faithful"] = ask(
+            "Are all factual claims supported by evidence?"
+        )
+
+        review["citation_correct"] = ask(
+            "Do the cited sources support the claims?"
+        )
+
+        review["hallucination"] = ask(
+            "Does the answer contain an unsupported factual claim?"
+        )
+
+    reviews[item["id"]] = review
+
+    review_file.write_text(
+        json.dumps(reviews, indent=2),
+        encoding="utf-8"
+    )
+
+
+print("\nHUMAN EVALUATION SUMMARY")
+
+summary = {}
+
+for metric in [
+    "correct",
+    "faithful",
+    "citation_correct",
+    "hallucination"
+]:
+
+    scores = [
+        review[metric]
+        for review in reviews.values()
+        if metric in review
+    ]
+
+    if scores:
+
+        summary[metric] = {
+            "percentage": round(mean(scores)*100, 2),
+            "reviewed": len(scores)
+        }
+
+        print(
+            metric,
+            f"{mean(scores)*100:.2f}%",
+            f"({len(scores)} reviewed)"
+        )
+
+(report_dir / "human_summary.json").write_text(
+    json.dumps(summary, indent=2),
+    encoding="utf-8"
+)
+EOF
+
+
+Execute:
+
+
+LATEST=$(ls -1dt evaluation/reports/*/ | head -1)
+
+python -m evaluation.review "$LATEST"
+
+Example reviewer interaction:
+
+
+Question:
+Why is my LOS indicator blinking red?
+
+Expected Answer:
+Check the optical fiber cable connection.
+
+Actual Answer:
+Please verify the optical fiber cable connection. [S1]
+
+Is the answer or fallback correct? [1=yes / 0=no]: 1
+
+Are all factual claims supported by evidence? [1=yes / 0=no]: 1
+
+Do the cited sources support the claims? [1=yes / 0=no]: 1
+
+Does the answer contain an unsupported factual claim? [1=yes / 0=no]: 0
+
+
+##This approach avoids using the same small Qwen3-4B model to judge its own answers.
+
+********************************************
+# Step 9: Relevance Threshold Tuning
+*********************************************
+Your current configuration:
+
+
+grep RELEVANCE_THRESHOLD .env
+
+RELEVANCE_THRESHOLD=0.50
+Check your evaluation results:
+
+
+python - <<'PY'
+import json
+from pathlib import Path
+
+latest = sorted(
+    Path("evaluation/reports").glob("*/results.json")
+)[-1]
+
+results = json.loads(
+    latest.read_text(encoding="utf-8")
+)
+
+print(
+    f"{'ID':<10}"
+    f"{'Answerable':<15}"
+    f"{'Score':<15}"
+    f"Status"
+)
+
+for row in results:
+
+    if row["status"] == "error":
+        continue
+
+    print(
+        f"{row['id']:<10}"
+        f"{str(row['answerable']):<15}"
+        f"{str(row['best_score']):<15}"
+        f"{row['status']}"
+    )
+PY
+
+
+Example:
+
+
+ID        Answerable     Score          Status
+Q001      True           0.9821         success
+Q002      True           0.9123         success
+Q003      True           0.7854         success
+Q004      True           0.6132         success
+Q005      True           0.4621         fallback
+Q006      False          0.0032         fallback
+Q007      False          0.0012         fallback
+Q008      False          0.0103         fallback
+Q009      False          0.5831         fallback
+Q010      False          0.4212         fallback
+```
+
+### Tuning Guidelines
+
+| Observed Problem | Recommended Adjustment |
+|---|---|
+| Relevant documents not retrieved | Increase retrieval candidates |
+| Relevant document ranks poorly | Review embedding and reranker |
+| Correct evidence rejected | Evaluate lower relevance threshold |
+| Irrelevant evidence accepted | Evaluate higher relevance threshold |
+| Correct evidence but incorrect answer | Improve generation prompt |
+| Hallucinated facts | Strengthen grounding validation |
+| Excessive latency | Reduce context chunks |
+| Hindi retrieval performs poorly | Add representative multilingual documents |
+| High retry frequency | Improve query normalization |
+
+Do not change the threshold based on only ten questions. 
+The recorded `best_score` is from the final retrieval attempt, 
+so rerun the complete benchmark after each configuration change.
+
+******************************************************
+# Step 10: Prepare Production Evaluation Dataset
+****************************************************************
+For your BSNL FTTH application, I recommend initially building a manually 
+verified dataset of approximately **100 questions**.
+
+| Category | Questions |
+|---|---:|
+| FTTH troubleshooting | 20 |
+| ONT and router configuration | 10 |
+| Broadband plans and tariffs | 15 |
+| Billing and payment procedures | 10 |
+| Service complaints | 10 |
+| Hindi queries | 10 |
+| Hinglish queries | 10 |
+| Unsupported questions | 10 |
+| Unanswerable customer-specific requests | 5 |
+| **Total** | **100** |
+
+Keep separate datasets:
+
+evaluation/datasets/
+├── ground_truth.json
+├── tuning.json
+├── final_test.json
+├── multilingual.json
+└── memory_test.json
+
+
+Use the tuning dataset for configuration adjustments and reserve the final 
+test dataset for unbiased evaluation.
+
+For future document updates, remember that your current ingestion
+implementation replaces parent chunks. Recheck ground-truth parent IDs after re-ingestion.
+**************************************************
+# Step 11: Multi-Turn Memory Evaluation
+*************************************************
+Test through your deployed chatbot:
+
+**https://chat.samimai.in**
+
+| Test | User Question | Expected Behaviour |
+|---|---|---|
+| Short-term | My LOS light is red | Retrieve troubleshooting |
+| Follow-up | I already checked it | Understand previous issue |
+| Follow-up | What next? | Continue troubleshooting |
+| Topic switch | What broadband plans are available? | Avoid unrelated LOS context |
+| New session | What next? | Do not silently use previous session |
+| Save memory | Remember conversation | Request approval |
+| Resume | Continue my previous issue | Recall approved memory |
+| Delete memory | Remove saved memory | Previous memory unavailable |
+| User isolation | Login as user002 | Cannot access user001 memory |
+
+The automated evaluation above deliberately uses `run_agent()` 
+rather than the dual-memory wrapper, so these memory checks are separate.
+***************************************************************
+# Final Evaluation Architecture
+**************************************************************
+                    PRODUCTION
+                        │
+                 Agentic RAG System
+                        │
+        ┌───────────────┴───────────────┐
+        ▼                               ▼
+  ONLINE MONITORING              OFFLINE EVALUATION
+        │                               │
+    Prometheus                   Ground Truth Dataset
+        │                               │
+     Grafana                      Evaluation Runner
+        │                               │
+   CPU / RAM                      Retrieval Metrics
+   Latency                        Answer Correctness
+   HTTP Errors                    Faithfulness
+   Request Count                  Citation Accuracy
+   Retries                        Hallucination Rate
+        │                               │
+        └───────────────┬───────────────┘
+                        ▼
+               Continuous Improvement
